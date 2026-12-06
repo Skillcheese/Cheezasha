@@ -597,6 +597,8 @@ export function simulateMultiSkillClimb(
  * @param {Array<string>} [options.relevantSkillHrids] - Skills the XP side of the score counts
  * @param {number} [options.incumbentScore=-Infinity] - Score (see `makeObjective`) to beat
  * @param {number} [options.deadline=Infinity] - Date.now() timestamp to stop searching at
+ * @param {number} [options.maxNodes=Infinity] - Stop after checking this many plans (also
+ *   reported as `timedOut: true`)
  * @param {Function} [options.onProgress] - Called at most every ~200ms with `{fraction, nodes,
  *   bestNetWorth, bestXp}`: `fraction` (0-1) is the share of the search tree finished so far
  *   (each branch weighted evenly among its siblings, so it's an estimate, not linear in time);
@@ -615,6 +617,7 @@ export function searchBestClimb(
         relevantSkillHrids,
         incumbentScore = -Infinity,
         deadline = Infinity,
+        maxNodes = Infinity,
         onProgress,
     }
 ) {
@@ -789,6 +792,10 @@ export function searchBestClimb(
     // children, and counted as finished once its subtree is fully explored or pruned.
     const visit = (state, share) => {
         if (timedOut) return;
+        if (nodes >= maxNodes) {
+            timedOut = true;
+            return;
+        }
         nodes++;
         if ((nodes & 255) === 0) {
             const now = Date.now();
@@ -949,6 +956,9 @@ export function searchBestClimb(
     };
 }
 
+/** Default cap on how many plans the progression search checks before settling on its best. */
+export const DEFAULT_MAX_PLANS = 100_000;
+
 /**
  * Put a plan's up-front brewing into its timeline: the climb's own timeline starts at hour 0 of
  * the climb, which is `preBrewHours` into the plan. Shifts every leg by that much and prepends the
@@ -993,6 +1003,8 @@ function withPreBrew(timeline, preBrewHours, preBrewFor) {
  *   toward a magic progression's score. Omit to count every skill that gained any XP.
  * @param {number} [options.searchTimeMs=Infinity] - Total time budget for the exhaustive plan
  *   search (see searchBestClimb); each candidate's `searchTimedOut` says whether it hit its share
+ * @param {number} [options.maxNodes=DEFAULT_MAX_PLANS] - Total number of plans the search may
+ *   check across every starting option (split like the time budget)
  * @param {Function} [options.onProgress] - Called during the search with `{fraction, start,
  *   starts, nodes, bestNetWorth, bestXp}`: overall progress (0-1), which starting option (1-based)
  *   of how many is being searched, plans checked so far, and the best plan found so far (its net worth not counting brew income)
@@ -1008,6 +1020,7 @@ export function optimizeProgression(
         objectiveWeight = 1,
         relevantSkillHrids,
         searchTimeMs = Infinity,
+        maxNodes = DEFAULT_MAX_PLANS,
         onProgress,
     }
 ) {
@@ -1108,6 +1121,7 @@ export function optimizeProgression(
             objectiveWeight,
             relevantSkillHrids,
             deadline: now + Math.max(0, searchDeadline - now) / (specs.length - n),
+            maxNodes: Math.max(1, Math.floor((maxNodes - nodesBefore) / (specs.length - n))),
             onProgress: onProgress
                 ? (p) => {
                       if (p.bestNetWorth !== null) {

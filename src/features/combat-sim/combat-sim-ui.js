@@ -917,6 +917,8 @@ class CombatSimUI {
             <input id="mwi-csim-prog-hours" type="number" min="1" max="1000000" value="1000" style="${inputStyle}">
             <label style="color:#888; font-size:12px;">Alt. Gold/hr</label>
             <input id="mwi-csim-prog-brewgph" type="number" min="0" step="1000" value="2300000" style="${inputStyle} width:90px;">
+            <label title="Stop the plan search after checking this many plans and use the best one found so far" style="color:#888; font-size:12px;">Max Plans</label>
+            <input id="mwi-csim-prog-maxplans" type="number" min="1000" step="10000" value="100000" style="${inputStyle} width:80px;">
             <label title="When moving to a new gear stage, credit selling off any old gear that isn't reused (at 90% of its buy price, minus 5% market tax) toward the new stage's cost" style="color:#888; font-size:12px; display:flex; align-items:center; gap:4px; cursor:pointer;">
                 <input id="mwi-csim-prog-sell-old" type="checkbox" style="accent-color:${ACCENT};">
                 Sell old gear
@@ -4888,6 +4890,10 @@ class CombatSimUI {
         );
         const styleFilter = this.panel?.querySelector('#mwi-csim-prog-style')?.value || 'all';
         const sellOldGear = this.panel?.querySelector('#mwi-csim-prog-sell-old')?.checked || false;
+        const maxNodes = Math.max(
+            1000,
+            Math.floor(parseFloat(this.panel?.querySelector('#mwi-csim-prog-maxplans')?.value) || 100_000)
+        );
 
         const gameData = buildGameDataPayload();
         if (!gameData) {
@@ -4980,6 +4986,7 @@ class CombatSimUI {
                     startingSkillXp,
                     objectiveWeight,
                     relevantSkillHrids: STYLE_RELEVANT_SKILLS[styleFilter],
+                    maxNodes,
                 },
                 showPlanProgress
             );
