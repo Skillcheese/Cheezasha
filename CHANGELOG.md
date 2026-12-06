@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.22.0](https://github.com/Skillcheese/Cheezasha/compare/v3.21.1...v3.22.0) (2026-12-06)
+
+
+### Features
+
+* **combat-sim:** cap progression plan search with a Max Plans setting ([353c167](https://github.com/Skillcheese/Cheezasha/commit/353c167ca49cd033500c87521abe0f76fe7527d6))
+
 ## [3.21.1](https://github.com/Skillcheese/Cheezasha/compare/v3.21.0...v3.21.1) (2026-11-08)
 
 ### Bug Fixes
