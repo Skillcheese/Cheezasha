@@ -449,6 +449,7 @@ export class SimEditor {
             '/equipment_types/earrings',
             '/equipment_types/ring',
             '/equipment_types/charm',
+            '/equipment_types/belt',
         ];
         const slotLabels = {
             '/equipment_types/head': 'Head',
@@ -465,6 +466,7 @@ export class SimEditor {
             '/equipment_types/earrings': 'Earrings',
             '/equipment_types/ring': 'Ring',
             '/equipment_types/charm': 'Charm',
+            '/equipment_types/belt': 'Belt',
         };
 
         const equippedCount = slotOrder.filter((s) => dto.equipment[s]).length;
@@ -1646,6 +1648,7 @@ export class SimEditor {
             '/equipment_types/earrings': 'Earrings',
             '/equipment_types/ring': 'Ring',
             '/equipment_types/charm': 'Charm',
+            '/equipment_types/belt': 'Belt',
         };
 
         for (const slot of Object.keys(slotNames)) {

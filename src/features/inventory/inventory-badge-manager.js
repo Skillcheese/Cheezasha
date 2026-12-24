@@ -314,6 +314,7 @@ class InventoryBadgeManager {
             '/items/sinister_token',
             '/items/enchanted_token',
             '/items/pirate_token',
+            '/items/constellation_token',
         ]);
 
         for (const itemElem of itemElems) {

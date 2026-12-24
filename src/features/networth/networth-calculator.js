@@ -232,6 +232,9 @@ function calculateCurrencyValue(itemHrid) {
     if (itemHrid === '/items/pirate_token') {
         return calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null) || 0;
     }
+    if (itemHrid === '/items/constellation_token') {
+        return calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null) || 0;
+    }
 
     return null; // Not a currency
 }

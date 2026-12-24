@@ -3,9 +3,10 @@
  * Parses wisdom and experience bonuses from all sources
  *
  * Experience Formula (Skilling):
- * Final XP = Base XP × (1 + Wisdom + Charm Experience)
+ * Final XP = Base XP × (1 + Wisdom) × (1 + Action Experience)
  *
- * Where Wisdom and Charm Experience are ADDITIVE
+ * Wisdom sources add together. Skill-specific equipment experience (charms, skilling
+ * capes, celestial tools) is Action Experience, a separate multiplier.
  */
 
 import dataManager from '../core/data-manager.js';
@@ -236,8 +237,8 @@ export function calculateExperienceMultiplier(skillHrid, actionTypeHrid) {
     const charmData = parseCharmExperience(equipment, skillHrid, itemDetailMap);
     const charmExperience = charmData.total;
 
-    // Total multiplier (additive)
-    const totalMultiplier = 1 + totalWisdom / 100 + charmExperience / 100;
+    // Skill-specific equipment experience is Action Experience: it multiplies with Wisdom
+    const totalMultiplier = (1 + totalWisdom / 100) * (1 + charmExperience / 100);
 
     return {
         totalMultiplier,

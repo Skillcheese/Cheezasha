@@ -275,12 +275,12 @@ export function parseGourmetBonus(activeDrinks, itemDetailMap, drinkConcentratio
  * @param {Array} activeDrinks - Array of active drink items from actionTypeDrinkSlotsMap
  * @param {Object} itemDetailMap - Item details from init_client_data
  * @param {number} drinkConcentration - Drink Concentration stat (as decimal, e.g., 0.12 for 12%)
- * @returns {number} Processing conversion chance as decimal (e.g., 0.168 for 16.8% conversion chance)
+ * @returns {number} Processing conversion chance as decimal (e.g., 0.1344 for 13.44% conversion chance)
  *
  * @example
- * // With Processing Tea (15% base) and 12% Drink Concentration:
+ * // With Processing Tea (12% base) and 12% Drink Concentration:
  * parseProcessingBonus(activeDrinks, items, 0.12)
- * // Returns: 0.168 (15% × 1.12 = 16.8% conversion chance)
+ * // Returns: 0.1344 (12% × 1.12 = 13.44% conversion chance)
  */
 export function parseProcessingBonus(activeDrinks, itemDetailMap, drinkConcentration = 0) {
     return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, {

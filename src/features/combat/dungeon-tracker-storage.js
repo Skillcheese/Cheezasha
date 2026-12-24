@@ -14,6 +14,7 @@ const DUNGEON_MAX_WAVES = {
     '/actions/combat/sinister_circus': 60,
     '/actions/combat/enchanted_fortress': 65,
     '/actions/combat/pirate_cove': 65,
+    '/actions/combat/constellation_temple': 50,
 };
 
 class DungeonTrackerStorage {

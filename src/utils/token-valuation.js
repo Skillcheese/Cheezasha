@@ -72,6 +72,7 @@ export function calculateDungeonTokenValue(
             '/items/sinister_token': '/items/sinister_essence',
             '/items/enchanted_token': '/items/enchanted_essence',
             '/items/pirate_token': '/items/pirate_essence',
+            '/items/constellation_token': '/items/constellation_essence',
         };
 
         const essenceHrid = essenceMap[tokenHrid];

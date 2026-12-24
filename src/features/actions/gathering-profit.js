@@ -197,9 +197,11 @@ export async function calculateGatheringProfit(actionHrid) {
             const conversionRatio = conversionData.conversionRatio;
 
             // Processing Tea check happens per action:
-            // If procs (processingBonus% chance): Convert to processed + leftover
-            const processedIfProcs = Math.floor(avgAmountPerAction / conversionRatio);
-            const rawLeftoverIfProcs = avgAmountPerAction % conversionRatio;
+            // If procs (processingBonus% chance): the whole drop converts at the usual ratio.
+            // A leftover odd item has a proportional chance to give 1 processed item, so the
+            // expected output is the full amount divided by the ratio with nothing left raw.
+            const processedIfProcs = avgAmountPerAction / conversionRatio;
+            const rawLeftoverIfProcs = 0;
 
             // If doesn't proc: All stays raw
             const rawIfNoProc = avgAmountPerAction;

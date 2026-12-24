@@ -537,10 +537,12 @@ class CombatUnit {
                     if (haste > 0) {
                         cooldownDuration = (cooldownDuration * 100) / (100 + haste);
                     }
-                    ability.lastUsed =
-                        currentTime -
-                        Math.floor(cooldownDuration * 0.5) +
-                        Math.floor(Math.random() * cooldownDuration * 0.5);
+                    // First use comes after a random 30-70% of the cooldown
+                    // (10-40% for auras and other special abilities)
+                    const minWait = ability.isSpecialAbility ? 0.1 : 0.3;
+                    const maxWait = ability.isSpecialAbility ? 0.4 : 0.7;
+                    const waitFraction = minWait + Math.random() * (maxWait - minWait);
+                    ability.lastUsed = currentTime - Math.floor(cooldownDuration * (1 - waitFraction));
                 }
             });
     }

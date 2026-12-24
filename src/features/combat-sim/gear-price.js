@@ -35,6 +35,7 @@ export const COMBAT_EQUIPMENT_SLOTS = new Set([
     '/equipment_types/earrings',
     '/equipment_types/ring',
     '/equipment_types/charm',
+    '/equipment_types/belt',
 ]);
 
 /**

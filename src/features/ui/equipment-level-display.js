@@ -206,18 +206,21 @@ class EquipmentLevelDisplay {
             ['/items/stone_key_fragment', 'Z9'],
             ['/items/dark_key_fragment', 'Z10'],
             ['/items/burning_key_fragment', 'Z11'],
+            ['/items/dragon_key_fragment', 'Z12'],
 
             // Entry keys (dungeon identifiers)
             ['/items/chimerical_entry_key', 'D1'],
             ['/items/sinister_entry_key', 'D2'],
             ['/items/enchanted_entry_key', 'D3'],
             ['/items/pirate_entry_key', 'D4'],
+            ['/items/constellation_entry_key', 'D5'],
 
             // Chest keys (zones where they drop)
             ['/items/chimerical_chest_key', '3.4.5.6'],
             ['/items/sinister_chest_key', '5.7.8.10'],
             ['/items/enchanted_chest_key', '7.8.9.11'],
             ['/items/pirate_chest_key', '6.9.10.11'],
+            ['/items/constellation_chest_key', '9.10.11.12'],
         ]);
 
         return keyMap.get(itemHrid) || null;

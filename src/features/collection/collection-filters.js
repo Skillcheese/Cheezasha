@@ -118,6 +118,29 @@ const DUNGEON_ITEMS = {
         'blooming_trident',
         'blazing_trident',
     ]),
+    d5: new Set([
+        'constellation_chest',
+        'constellation_refinement_chest',
+        'constellation_token',
+        'gemini_sigil',
+        'orions_light',
+        'orions_star',
+        'dracos_eye',
+        'taurus_horn',
+        'constellation_refinement_shard',
+        'constellation_essence',
+        'chaos_rune',
+        'balance_rune',
+        'infinity_rune',
+        'fracturing_impact',
+        'penetrating_shot',
+        'smoke_burst',
+        'mana_spring',
+        'gemini_gloves',
+        'orions_shield',
+        'taurus_slasher',
+        'orions_belt',
+    ]),
 };
 
 const SKILLING_OUTFITS = new Set([
@@ -151,6 +174,7 @@ const ACTION_TO_ITEM = {
     crimson_cow: 'crimson_milk',
     unicow: 'rainbow_milk',
     holy_cow: 'holy_milk',
+    eternal_holy_cow: 'eternal_milk',
     tree: 'log',
     birch_tree: 'birch_log',
     cedar_tree: 'cedar_log',
@@ -158,6 +182,7 @@ const ACTION_TO_ITEM = {
     ginkgo_tree: 'ginkgo_log',
     redwood_tree: 'redwood_log',
     arcane_tree: 'arcane_log',
+    ancient_arcane_tree: 'ancient_log',
 };
 
 // ---------------------------------------------------------------------------
@@ -258,11 +283,7 @@ function buildFlags(includeFilters = true, includeFavorites = true) {
     // Each flag object:
     //   { label, className, checked, fn, generateCSS? }
     const matchFromTo = (from, to, _itemId, n) => from <= n && n <= to;
-    const matchNoDungeon = (itemId) =>
-        !matchDungeon('d1', itemId) &&
-        !matchDungeon('d2', itemId) &&
-        !matchDungeon('d3', itemId) &&
-        !matchDungeon('d4', itemId);
+    const matchNoDungeon = (itemId) => !Object.keys(DUNGEON_ITEMS).some((dungeon) => matchDungeon(dungeon, itemId));
 
     const flags = [];
 
@@ -282,6 +303,7 @@ function buildFlags(includeFilters = true, includeFavorites = true) {
             { dungeon: 'd2', checked: true },
             { dungeon: 'd3', checked: true },
             { dungeon: 'd4', checked: true },
+            { dungeon: 'd5', checked: true },
             {
                 label: 'Skilling Outfits',
                 className: 'skilling-outfit',
@@ -1087,7 +1109,9 @@ class CollectionFilters {
             let outputCount;
             if (source === 'dropTable') {
                 const drop = actionDetails.dropTable[outputIndex];
-                outputCount = (drop.count ?? 1) * (drop.dropRate ?? 1);
+                const minCount = drop.minCount ?? 1;
+                const avgCount = (minCount + (drop.maxCount ?? minCount)) / 2;
+                outputCount = avgCount * (drop.dropRate ?? 1);
             } else {
                 outputCount = actionDetails.outputItems[outputIndex].count ?? 1;
             }

@@ -955,7 +955,7 @@ export function calculateExpectedDrops(simResult, gameData, playerHrid = 'player
                 for (const drop of monsterData.dropTable) {
                     if (drop.minDifficultyTier > difficultyTier) continue;
 
-                    const tierMultiplier = 1.0 + 0.1 * difficultyTier;
+                    const tierMultiplier = 1.0 + 0.2 * difficultyTier;
                     const baseRate = drop.dropRate + (drop.dropRatePerDifficultyTier ?? 0) * difficultyTier;
                     const adjustedRate = Math.min(1.0, tierMultiplier * baseRate * dropRateMultiplier);
                     if (adjustedRate <= 0) continue;
@@ -995,6 +995,7 @@ const DUNGEON_ENTRY_KEYS = {
     '/items/sinister_chest': '/items/sinister_entry_key',
     '/items/enchanted_chest': '/items/enchanted_entry_key',
     '/items/pirate_chest': '/items/pirate_entry_key',
+    '/items/constellation_chest': '/items/constellation_entry_key',
 };
 
 // Maps dungeon chest HRIDs (regular + refinement) to their chest key HRIDs
@@ -1007,6 +1008,8 @@ const DUNGEON_CHEST_KEYS = {
     '/items/sinister_refinement_chest': '/items/sinister_chest_key',
     '/items/enchanted_refinement_chest': '/items/enchanted_chest_key',
     '/items/pirate_refinement_chest': '/items/pirate_chest_key',
+    '/items/constellation_chest': '/items/constellation_chest_key',
+    '/items/constellation_refinement_chest': '/items/constellation_chest_key',
 };
 
 /**

@@ -1339,7 +1339,7 @@ class QuickInputButtons {
 
             // XP breakdown (if any bonuses exist)
             if (xpData.totalWisdom > 0 || xpData.charmExperience > 0) {
-                const totalXPBonus = xpData.totalWisdom + xpData.charmExperience;
+                const totalXPBonus = (xpData.totalMultiplier - 1) * 100;
                 lines.push(`  Total XP Bonus: +${totalXPBonus.toFixed(2)}%`);
 
                 // List all sources that contribute

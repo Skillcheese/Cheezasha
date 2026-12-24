@@ -305,7 +305,7 @@ function calculateXpPerHour(actionDetails, buffs, playerLevel, otherEfficiency, 
     const candidateEquipmentWisdom = parseEquipmentWisdom(equipment, itemDetailMap).total;
     const totalWisdomWithOurTea = baseWisdomWithoutTeaOrEquipment + buffs.wisdom + candidateEquipmentWisdom;
     const charmExperience = parseCharmExperience(equipment, skillHrid, itemDetailMap).total;
-    const xpMultiplier = 1 + totalWisdomWithOurTea / 100 + charmExperience / 100;
+    const xpMultiplier = (1 + totalWisdomWithOurTea / 100) * (1 + charmExperience / 100);
 
     // XP per hour
     const baseXp = actionDetails.experienceGain.value;
@@ -383,8 +383,9 @@ function calculateGatheringGoldPerHour(actionDetails, buffs, playerLevel, otherE
                 const conversionRatio = processedData.conversionRatio;
 
                 // Processing Tea check happens per action:
-                // If procs (processingBonus% chance): Convert to processed
-                const processedIfProcs = Math.floor(avgAmountPerAction / conversionRatio);
+                // If procs (processingBonus% chance): the whole drop converts (odd leftovers
+                // have a proportional chance to give 1 processed item)
+                const processedIfProcs = avgAmountPerAction / conversionRatio;
 
                 // Expected processed items per action
                 const processedPerAction = buffs.processing * processedIfProcs;
@@ -639,7 +640,7 @@ function calculateAlchemyXpPerHour(alchemyContext, buffs, playerLevel, otherEffi
         '/skills/alchemy',
         calcContext.itemDetailMap
     ).total;
-    const wisdomMultiplier = 1 + totalWisdomWithOurTea / 100 + charmExperience / 100;
+    const wisdomMultiplier = (1 + totalWisdomWithOurTea / 100) * (1 + charmExperience / 100);
 
     const fullXP = baseXP * wisdomMultiplier;
     const xpPerAction = successRate * fullXP + (1 - successRate) * fullXP * 0.1;

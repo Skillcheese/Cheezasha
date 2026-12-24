@@ -72,8 +72,10 @@ class Monster extends CombatUnit {
         // Labyrinth scaling: all levels multiply by roomLevel / 100
         const labyrinthScaleFactor = this.roomLevel > 0 ? this.roomLevel / LABYRINTH_BASE_ROOM_LEVEL : 1;
 
+        // Stamina scales by 50% per difficulty tier (other levels by 25%)
+        const staminaLevelMultiplier = 1.0 + 0.5 * this.difficultyTier;
         this.staminaLevel =
-            levelMultiplier * (gameMonster.combatDetails.staminaLevel + levelBonus) * labyrinthScaleFactor;
+            staminaLevelMultiplier * (gameMonster.combatDetails.staminaLevel + levelBonus) * labyrinthScaleFactor;
         this.intelligenceLevel =
             levelMultiplier * (gameMonster.combatDetails.intelligenceLevel + levelBonus) * labyrinthScaleFactor;
         this.attackLevel =
@@ -85,7 +87,8 @@ class Monster extends CombatUnit {
             levelMultiplier * (gameMonster.combatDetails.rangedLevel + levelBonus) * labyrinthScaleFactor;
         this.magicLevel = levelMultiplier * (gameMonster.combatDetails.magicLevel + levelBonus) * labyrinthScaleFactor;
 
-        const expMultiplier = 1.0 + 0.5 * this.difficultyTier;
+        // T1-T5 experience multipliers: x1.6 / 2.5 / 3.7 / 5.2 / 7
+        const expMultiplier = 1.0 + 0.45 * this.difficultyTier + 0.15 * this.difficultyTier * this.difficultyTier;
         const expBonus = 5.0 * this.difficultyTier;
 
         this.experience = expMultiplier * (gameMonster.experience + expBonus);

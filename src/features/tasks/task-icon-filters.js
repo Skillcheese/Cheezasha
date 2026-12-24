@@ -62,6 +62,11 @@ class TaskIconFilters {
                 name: 'Pirate Cove',
                 spriteId: 'pirate_cove',
             },
+            '/actions/combat/constellation_temple': {
+                id: 'constellation_temple',
+                name: 'Constellation Temple',
+                spriteId: 'constellation_temple',
+            },
         };
     }
 
@@ -428,6 +433,7 @@ class TaskIconFilters {
             sinister_circus: 0,
             enchanted_fortress: 0,
             pirate_cove: 0,
+            constellation_temple: 0,
         };
 
         taskItems.forEach((taskItem) => {

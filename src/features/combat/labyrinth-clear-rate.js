@@ -13,6 +13,7 @@ import loadoutSnapshot from './loadout-snapshot.js';
 
 const ROOM_DURATION = 120;
 const BASE_SKILLING_TIME = 10;
+const BASE_SKILLING_SUCCESS = 0.7;
 const BASE_ENHANCING_TIME = 8;
 const UPGRADE_STEP = 0.01;
 const UPGRADE_SUCCESS_STEP = 0.005;
@@ -307,7 +308,8 @@ class LabyrinthClearRate {
         const buffs = [];
         const actionSpeed = (totals[`${skillId}Speed`] || 0) + (totals.skillingSpeed || 0);
         const efficiency = (totals[`${skillId}Efficiency`] || 0) + (totals.skillingEfficiency || 0);
-        const success = totals[`${skillId}Success`] || 0;
+        // Challenge Success (tools and skilling equipment) raises the skilling room success rate
+        const success = (totals[`${skillId}Success`] || 0) + (totals[`${skillId}ChallengeSuccess`] || 0);
         const gathering = totals.gatheringQuantity || 0;
 
         if (actionSpeed) buffs.push({ typeHrid: '/buff_types/action_speed', flatBoost: actionSpeed, ratioBoost: 0 });
@@ -416,7 +418,7 @@ class LabyrinthClearRate {
         const effectiveLevel = baseLevel + metrics.skillLevelBonus;
         const levelDelta = effectiveLevel - roomLevel;
         const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-        const successChance = Math.min(1, Math.max(0, 0.8 * (1 + levelBonus + metrics.successBonus)));
+        const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
         const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus + (metrics.gatheringBonus || 0)));
 
         const workPower = effectiveLevel * (1 + metrics.efficiencyBonus);
@@ -464,7 +466,7 @@ class LabyrinthClearRate {
         const effectiveLevel = baseLevel + metrics.skillLevelBonus;
         const levelDelta = effectiveLevel - roomLevel;
         const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-        const successChance = Math.min(1, Math.max(0, 0.8 * (1 + levelBonus + metrics.successBonus)));
+        const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
         const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus));
 
         const actionSeconds = BASE_ENHANCING_TIME / Math.max(0.05, 1 + metrics.actionSpeedBonus);
@@ -1708,7 +1710,7 @@ class LabyrinthClearRate {
         const effectiveLevel = baseLevel + metrics.skillLevelBonus;
         const levelDelta = effectiveLevel - roomLevel;
         const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-        const successChance = Math.min(1, Math.max(0, 0.8 * (1 + levelBonus + metrics.successBonus)));
+        const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
         const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus + (metrics.gatheringBonus || 0)));
 
         const workPower = effectiveLevel * (1 + metrics.efficiencyBonus);
@@ -1752,7 +1754,7 @@ class LabyrinthClearRate {
         const effectiveLevel = baseLevel + metrics.skillLevelBonus;
         const levelDelta = effectiveLevel - roomLevel;
         const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-        const successChance = Math.min(1, Math.max(0, 0.8 * (1 + levelBonus + metrics.successBonus)));
+        const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
         const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus));
 
         const actionSeconds = BASE_ENHANCING_TIME / Math.max(0.05, 1 + metrics.actionSpeedBonus);

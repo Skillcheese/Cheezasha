@@ -20,6 +20,7 @@ class Player extends CombatUnit {
         '/equipment_types/earrings': null,
         '/equipment_types/ring': null,
         '/equipment_types/charm': null,
+        '/equipment_types/belt': null,
     };
 
     constructor() {
