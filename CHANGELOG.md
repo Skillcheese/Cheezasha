@@ -2,10 +2,9 @@
 
 ## [3.23.0](https://github.com/Skillcheese/Cheezasha/compare/v3.22.0...v3.23.0) (2026-12-24)
 
-
 ### Features
 
-* support the 12/23 game patch (Constellation Temple, belt slot, new formulas) ([443bbee](https://github.com/Skillcheese/Cheezasha/commit/443bbee6a3640c32483f04ed05003870aa39fb27))
+- support the 12/23 game patch (Constellation Temple, belt slot, new formulas) ([443bbee](https://github.com/Skillcheese/Cheezasha/commit/443bbee6a3640c32483f04ed05003870aa39fb27))
 
 ## [3.22.0](https://github.com/Skillcheese/Cheezasha/compare/v3.21.1...v3.22.0) (2026-12-06)
 
