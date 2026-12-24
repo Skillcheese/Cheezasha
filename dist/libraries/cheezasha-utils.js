@@ -1,7 +1,7 @@
 /**
  * Cheezasha Utils Library
  * All utility modules
- * Version: 3.22.0
+ * Version: 3.23.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1791,12 +1791,12 @@
      * @param {Array} activeDrinks - Array of active drink items from actionTypeDrinkSlotsMap
      * @param {Object} itemDetailMap - Item details from init_client_data
      * @param {number} drinkConcentration - Drink Concentration stat (as decimal, e.g., 0.12 for 12%)
-     * @returns {number} Processing conversion chance as decimal (e.g., 0.168 for 16.8% conversion chance)
+     * @returns {number} Processing conversion chance as decimal (e.g., 0.1344 for 13.44% conversion chance)
      *
      * @example
-     * // With Processing Tea (15% base) and 12% Drink Concentration:
+     * // With Processing Tea (12% base) and 12% Drink Concentration:
      * parseProcessingBonus(activeDrinks, items, 0.12)
-     * // Returns: 0.168 (15% × 1.12 = 16.8% conversion chance)
+     * // Returns: 0.1344 (12% × 1.12 = 13.44% conversion chance)
      */
     function parseProcessingBonus(activeDrinks, itemDetailMap, drinkConcentration = 0) {
         return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, {
@@ -4466,6 +4466,7 @@
                 '/items/sinister_token': '/items/sinister_essence',
                 '/items/enchanted_token': '/items/enchanted_essence',
                 '/items/pirate_token': '/items/pirate_essence',
+                '/items/constellation_token': '/items/constellation_essence',
             };
 
             const essenceHrid = essenceMap[tokenHrid];
@@ -4898,6 +4899,7 @@ self.onmessage = function (e) {
                 '/items/sinister_token',
                 '/items/enchanted_token',
                 '/items/pirate_token',
+                '/items/constellation_token',
             ];
 
             // Flag to track if initialized
@@ -5503,9 +5505,10 @@ self.onmessage = function (e) {
      * Parses wisdom and experience bonuses from all sources
      *
      * Experience Formula (Skilling):
-     * Final XP = Base XP × (1 + Wisdom + Charm Experience)
+     * Final XP = Base XP × (1 + Wisdom) × (1 + Action Experience)
      *
-     * Where Wisdom and Charm Experience are ADDITIVE
+     * Wisdom sources add together. Skill-specific equipment experience (charms, skilling
+     * capes, celestial tools) is Action Experience, a separate multiplier.
      */
 
 
@@ -5733,8 +5736,8 @@ self.onmessage = function (e) {
         const charmData = parseCharmExperience(equipment, skillHrid, itemDetailMap);
         const charmExperience = charmData.total;
 
-        // Total multiplier (additive)
-        const totalMultiplier = 1 + totalWisdom / 100 + charmExperience / 100;
+        // Skill-specific equipment experience is Action Experience: it multiplies with Wisdom
+        const totalMultiplier = (1 + totalWisdom / 100) * (1 + charmExperience / 100);
 
         return {
             totalMultiplier,
@@ -10204,7 +10207,7 @@ self.onmessage = function (e) {
         const candidateEquipmentWisdom = parseEquipmentWisdom(equipment, itemDetailMap).total;
         const totalWisdomWithOurTea = baseWisdomWithoutTeaOrEquipment + buffs.wisdom + candidateEquipmentWisdom;
         const charmExperience = parseCharmExperience(equipment, skillHrid, itemDetailMap).total;
-        const xpMultiplier = 1 + totalWisdomWithOurTea / 100 + charmExperience / 100;
+        const xpMultiplier = (1 + totalWisdomWithOurTea / 100) * (1 + charmExperience / 100);
 
         // XP per hour
         const baseXp = actionDetails.experienceGain.value;
@@ -10282,8 +10285,9 @@ self.onmessage = function (e) {
                     const conversionRatio = processedData.conversionRatio;
 
                     // Processing Tea check happens per action:
-                    // If procs (processingBonus% chance): Convert to processed
-                    const processedIfProcs = Math.floor(avgAmountPerAction / conversionRatio);
+                    // If procs (processingBonus% chance): the whole drop converts (odd leftovers
+                    // have a proportional chance to give 1 processed item)
+                    const processedIfProcs = avgAmountPerAction / conversionRatio;
 
                     // Expected processed items per action
                     const processedPerAction = buffs.processing * processedIfProcs;
@@ -10538,7 +10542,7 @@ self.onmessage = function (e) {
             '/skills/alchemy',
             calcContext.itemDetailMap
         ).total;
-        const wisdomMultiplier = 1 + totalWisdomWithOurTea / 100 + charmExperience / 100;
+        const wisdomMultiplier = (1 + totalWisdomWithOurTea / 100) * (1 + charmExperience / 100);
 
         const fullXP = baseXP * wisdomMultiplier;
         const xpPerAction = successRate * fullXP + (1 - successRate) * fullXP * 0.1;

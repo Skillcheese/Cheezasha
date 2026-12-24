@@ -1,7 +1,7 @@
 /**
  * Cheezasha Market Library
  * Market, inventory, and economy features
- * Version: 3.22.0
+ * Version: 3.23.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1984,6 +1984,7 @@ self.onmessage = function (e) {
                 '/items/sinister_token',
                 '/items/enchanted_token',
                 '/items/pirate_token',
+                '/items/constellation_token',
             ];
 
             // Flag to track if initialized
@@ -3920,9 +3921,11 @@ self.onmessage = function (e) {
                 const conversionRatio = conversionData.conversionRatio;
 
                 // Processing Tea check happens per action:
-                // If procs (processingBonus% chance): Convert to processed + leftover
-                const processedIfProcs = Math.floor(avgAmountPerAction / conversionRatio);
-                const rawLeftoverIfProcs = avgAmountPerAction % conversionRatio;
+                // If procs (processingBonus% chance): the whole drop converts at the usual ratio.
+                // A leftover odd item has a proportional chance to give 1 processed item, so the
+                // expected output is the full amount divided by the ratio with nothing left raw.
+                const processedIfProcs = avgAmountPerAction / conversionRatio;
+                const rawLeftoverIfProcs = 0;
 
                 // If doesn't proc: All stays raw
                 const rawIfNoProc = avgAmountPerAction;
@@ -4191,6 +4194,8 @@ self.onmessage = function (e) {
         '/items/sinister_refinement_chest': '/items/sinister_chest_key',
         '/items/enchanted_refinement_chest': '/items/enchanted_chest_key',
         '/items/pirate_refinement_chest': '/items/pirate_chest_key',
+        '/items/constellation_chest': '/items/constellation_chest_key',
+        '/items/constellation_refinement_chest': '/items/constellation_chest_key',
     };
 
     /**
@@ -6198,6 +6203,7 @@ self.onmessage = function (e) {
                 { value: 'ring', label: 'Ring' },
                 { value: 'pouch', label: 'Pouch' },
                 { value: 'back', label: 'Back' },
+                { value: 'belt', label: 'Belt' },
             ];
 
             slots.forEach((slot) => {
@@ -19854,6 +19860,9 @@ self.onmessage = function (e) {
         if (itemHrid === '/items/pirate_token') {
             return tokenValuation_js.calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null) || 0;
         }
+        if (itemHrid === '/items/constellation_token') {
+            return tokenValuation_js.calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null) || 0;
+        }
 
         return null; // Not a currency
     }
@@ -24893,6 +24902,7 @@ self.onmessage = function (e) {
                 '/items/sinister_token',
                 '/items/enchanted_token',
                 '/items/pirate_token',
+                '/items/constellation_token',
             ]);
 
             for (const itemElem of itemElems) {
@@ -26075,6 +26085,7 @@ self.onmessage = function (e) {
         '/items/sinister_token',
         '/items/enchanted_token',
         '/items/pirate_token',
+        '/items/constellation_token',
     ]);
 
     const TASK_TOKEN = '/items/task_token';

@@ -1,7 +1,7 @@
 /**
  * Cheezasha Core Library
  * Core infrastructure and API clients
- * Version: 3.22.0
+ * Version: 3.23.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -4516,7 +4516,7 @@
         '/buff_types/wisdom': 0.2,
         '/buff_types/action_speed': 0.15,
         '/buff_types/rare_find': 0.6,
-        '/buff_types/processing': 0.2,
+        '/buff_types/processing': 0.16,
         '/buff_types/gourmet': 0.16,
     };
 
