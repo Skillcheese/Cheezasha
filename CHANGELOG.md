@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.23.1](https://github.com/Skillcheese/Cheezasha/compare/v3.23.0...v3.23.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* count Challenge Success everywhere in labyrinth success rates ([c29f06a](https://github.com/Skillcheese/Cheezasha/commit/c29f06a0669cf5dcfe982d28a9c5ae59f34cd547))
+
 ## [3.23.0](https://github.com/Skillcheese/Cheezasha/compare/v3.22.0...v3.23.0) (2026-12-24)
 
 ### Features
