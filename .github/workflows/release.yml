@@ -1,58 +1,132 @@
-name: Release Please
+name: Release
 
+# Started by hand (Actions > Release > Run workflow, or `gh workflow run release.yml`).
+# One run does the whole release: checks, version bump PR, merge, build, publish.
+# If a run fails partway, start a NEW run (not "Re-run jobs"): it continues from the merged PR or draft release.
 on:
-    push:
-        branches: [main]
+    workflow_dispatch:
 
 permissions:
     contents: write
     pull-requests: write
 
+concurrency:
+    group: release
+    cancel-in-progress: false
+
 jobs:
-    release-please:
+    checks:
+        if: github.ref == 'refs/heads/main'
+        uses: ./.github/workflows/ci.yml
+
+    release:
+        needs: checks
         runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ secrets.PAT }}
+            RELEASE_BRANCH: release-please--branches--main--components--Cheezasha
 
         steps:
-            - name: Run release-please
-              id: release
-              uses: googleapis/release-please-action@v4
+            - name: Checkout code
+              uses: actions/checkout@v6
               with:
                   token: ${{ secrets.PAT }}
-                  config-file: .release-please-config.json
-                  manifest-file: .release-please-manifest.json
-                  skip-github-pull-request: ${{ startsWith(github.event.head_commit.message, 'Merge pull request') && contains(github.event.head_commit.message, 'release-please--') }}
 
-            # Build and upload assets if a release was created
-            - name: Checkout code
-              if: ${{ steps.release.outputs.release_created }}
-              uses: actions/checkout@v6
+            - name: Check that main has not moved since the checks ran
+              run: |
+                  head=$(git ls-remote origin refs/heads/main | cut -f1)
+                  if [ "$head" != "$GITHUB_SHA" ]; then
+                    echo "::error::main is now at $head but the checks ran on $GITHUB_SHA. Start a new Release run."
+                    exit 1
+                  fi
 
             - name: Setup Node.js
-              if: ${{ steps.release.outputs.release_created }}
               uses: actions/setup-node@v6
               with:
                   node-version: '20'
                   cache: 'npm'
 
             - name: Install dependencies
-              if: ${{ steps.release.outputs.release_created }}
               run: npm ci
 
-            - name: Build (production bundles)
-              if: ${{ steps.release.outputs.release_created }}
-              run: npm run build
-
-            - name: Build (Standalone enhancement library)
-              if: ${{ steps.release.outputs.release_created }}
-              run: npm run build:enhancement
-
-            - name: Commit built files to releases branch
-              if: ${{ steps.release.outputs.release_created }}
+            - name: Configure git
               run: |
-                  # Configure git
                   git config user.name "github-actions[bot]"
                   git config user.email "github-actions[bot]@users.noreply.github.com"
 
+            - name: Create or update the release PR
+              uses: googleapis/release-please-action@v4
+              with:
+                  token: ${{ secrets.PAT }}
+                  config-file: .release-please-config.json
+                  manifest-file: .release-please-manifest.json
+                  skip-github-release: true
+
+            - name: Sync version, format and merge the release PR
+              run: |
+                  pr=$(gh pr list --state open --base main --head "$RELEASE_BRANCH" --json number -q '.[0].number')
+                  if [ -z "$pr" ]; then
+                    echo "No open release PR. Continuing in case an earlier run left a release unfinished."
+                    exit 0
+                  fi
+
+                  git fetch --depth 1 origin "$RELEASE_BRANCH"
+                  git checkout -B "$RELEASE_BRANCH" FETCH_HEAD
+                  npm run version:sync
+                  npm run format
+                  if ! git diff --quiet; then
+                    git add -A
+                    git commit -m "chore: sync version and format release notes"
+                    git push origin "HEAD:$RELEASE_BRANCH"
+                  fi
+
+                  # GitHub needs a moment to register the push before the PR can be merged
+                  head=$(git rev-parse HEAD)
+                  for attempt in 1 2 3 4 5 6; do
+                    if gh pr merge "$pr" --squash --match-head-commit "$head"; then
+                      exit 0
+                    fi
+                    echo "Merge attempt $attempt failed, retrying"
+                    sleep 5
+                  done
+                  echo "::error::Could not merge release PR #$pr"
+                  exit 1
+
+            - name: Create the tag and draft release
+              uses: googleapis/release-please-action@v4
+              with:
+                  token: ${{ secrets.PAT }}
+                  config-file: .release-please-config.json
+                  manifest-file: .release-please-manifest.json
+                  skip-github-pull-request: true
+
+            # The release stays a draft until the last step, so a draft means there is something to publish
+            - name: Find the release to publish
+              id: target
+              run: |
+                  git fetch --depth 1 origin main
+                  version=$(git show FETCH_HEAD:package.json | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")
+                  tag="v$version"
+                  draft=$(gh release view "$tag" --json isDraft -q .isDraft)
+                  if [ "$draft" != "true" ]; then
+                    echo "::error::Nothing to publish: $tag is already released and there are no new releasable commits."
+                    exit 1
+                  fi
+                  git fetch --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
+                  git checkout --detach "$tag"
+                  echo "version=$version" >> "$GITHUB_OUTPUT"
+                  echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+            - name: Build (production bundles)
+              run: npm run build
+
+            - name: Build (Standalone enhancement library)
+              run: npm run build:enhancement
+
+            - name: Commit built files to releases branch
+              env:
+                  VERSION: ${{ steps.target.outputs.version }}
+              run: |
                   # Save the built files
                   cp dist/Cheezasha.user.js /tmp/Cheezasha.user.js
                   cp -R dist/libraries /tmp/libraries
@@ -70,23 +144,22 @@ jobs:
                   git add dist/Cheezasha.user.js dist/libraries/*.js
 
                   # Commit libraries
-                  git commit -m "chore(main): release ${{ steps.release.outputs.version }}"
+                  git commit -m "chore(main): release $VERSION"
 
                   # Pin entrypoint @require URLs to the library commit SHA
                   lib_sha=$(git rev-parse HEAD)
                   LIB_SHA="$lib_sha" node -e "const fs=require('fs');const path='dist/Cheezasha.user.js';const base='https://cdn.jsdelivr.net/gh/${{ github.repository }}@'+process.env.LIB_SHA+'/dist/libraries/';const content=fs.readFileSync(path,'utf8');const updated=content.split('https://UPDATE-THIS-URL/').join(base);fs.writeFileSync(path,updated);"
 
                   git add dist/Cheezasha.user.js
-                  git commit -m "chore(main): pin library requires ${{ steps.release.outputs.version }}"
+                  git commit -m "chore(main): pin library requires $VERSION"
 
                   # Push releases branch
                   git push origin releases
 
             - name: Upload userscripts and publish release
-              if: ${{ steps.release.outputs.release_created }}
               uses: softprops/action-gh-release@v2
               with:
-                  tag_name: ${{ steps.release.outputs.tag_name }}
+                  tag_name: ${{ steps.target.outputs.tag }}
                   files: |
                       dist/Cheezasha.user.js
                       dist/libraries/*.js

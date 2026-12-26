@@ -5,15 +5,16 @@ on:
         branches: [main]
     pull_request:
         branches: [main]
+    # Called by release.yml, which only releases if this passes
+    workflow_call:
 
 jobs:
     lint-and-build:
-        # Run CI when:
-        # - push: normal commits (not release-please's release commits)
-        # - pull_request: normal PRs immediately, release-please PRs only after formatting
+        # Skip release-please's own commits and PRs: the Release workflow already ran these checks
         if: >
+            github.event_name == 'workflow_dispatch' ||
             (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'chore(main): release')) ||
-            (github.event_name == 'pull_request' && (!startsWith(github.head_ref, 'release-please--') || contains(github.event.head_commit.message, 'chore: sync version and format')))
+            (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-please--'))
         runs-on: ubuntu-latest
         steps:
             - name: Checkout code

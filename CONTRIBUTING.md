@@ -305,19 +305,20 @@ Add screenshots for UI changes
 
 ## Release Process
 
-Cheezasha uses an automated release system powered by [release-please](https://github.com/googleapis/release-please). This means **releases happen automatically** based on your commit messages - no manual version bumping required!
+Cheezasha uses an automated release system powered by [release-please](https://github.com/googleapis/release-please). A maintainer starts a release, and the version number and changelog come from your commit messages - no manual version bumping required!
 
 ### How It Works
 
 1. **You write code** and commit with conventional commit messages
-2. **Release-please** analyzes commits and creates a release PR
-3. **Maintainer merges** the release PR
-4. **GitHub Actions** automatically:
-    - Publishes the GitHub release
+2. **You push to `main`**, which runs the CI checks
+3. **Maintainer starts** the `Release` workflow
+4. **GitHub Actions** does the rest in that one run:
+    - Runs lint, tests and builds, and stops if anything fails
+    - Creates the release PR (version and changelog), syncs the version across files, and merges it
     - Builds production bundles (entrypoint + libraries)
     - Updates the `releases` branch with built artifacts
     - Pins entrypoint library URLs to the release commit SHA
-    - Syncs version across all files
+    - Publishes the GitHub release
 
 ### Conventional Commits for Releases
 
@@ -390,52 +391,24 @@ git commit -m "fix: resolve tooltip positioning issue"
 git push origin main
 ```
 
-#### 2. Release PR Creation (Automatic)
+#### 2. Start the Release
 
-When commits are pushed to `main`, release-please:
+A maintainer opens **Actions > Release > Run workflow**, or runs:
 
-- Analyzes all commits since the last release
-- Determines the next version number
-- Creates/updates a release PR with:
-    - Updated `CHANGELOG.md`
-    - Updated version in `package.json`
-    - Updated `.release-please-manifest.json`
+```bash
+gh workflow run release.yml --ref main
+```
 
-The PR title will be: `chore(main): release X.X.X`
+#### 3. The Release Run (Automatic)
 
-#### 3. Version Sync (Automatic)
-
-When the release PR is created, a GitHub Action automatically:
-
-- Runs `npm run version:sync` to update:
-    - `userscript-header.txt` - `@version` tag
-    - `README.md` - version badge and footer
-    - `src/main.js` - `Cheezasha.version` property
-- Formats all files with Prettier
-- Commits changes to the release PR
-
-#### 4. Release PR Review
-
-A maintainer reviews the release PR:
-
-- Check the changelog is accurate
-- Verify version number is correct
-- Ensure all version references are synced
-- Confirm tests pass
-
-#### 5. Merge and Publish (Automatic)
-
-When the release PR is merged:
-
-1. **GitHub Release** is created with tag `vX.X.X`
-2. **Build process** runs:
-    - `npm ci` - Install dependencies
-    - `npm run build` - Build production bundles
-3. **Asset upload** - `dist/Cheezasha.user.js` + `dist/libraries/*.user.js` attached to release
-4. **Releases branch** updated:
-    - Built artifacts committed to `releases` branch
-    - Entrypoint @require URLs pinned to the release commit SHA
-5. **Release published** - Draft status removed, release goes live
+1. **Checks** - lint, formatting, tests and builds must pass
+2. **Release PR** - release-please works out the next version from the commits since the last release and opens
+   `chore(main): release X.X.X` with the updated `CHANGELOG.md`, `package.json` and `.release-please-manifest.json`
+3. **Version sync** - `npm run version:sync` and Prettier run on the PR, which is then merged
+4. **Draft release** is created with tag `vX.X.X`
+5. **Build** - `npm run build` and `npm run build:enhancement`
+6. **Releases branch** updated, with entrypoint @require URLs pinned to the library commit SHA
+7. **Release published** with `dist/Cheezasha.user.js` + `dist/libraries/*.js` attached
 
 ### Version Sync System
 
@@ -456,14 +429,7 @@ The `npm run version:sync` script keeps version numbers consistent across:
 
 ### Manual Steps (Maintainers Only)
 
-The only manual step is **merging the release PR**. Everything else is automated.
-
-#### Publishing a Release
-
-1. Wait for release-please to create the release PR
-2. Review the PR (changelog, version number, tests)
-3. Merge the PR
-4. GitHub Actions handles the rest automatically
+The only manual step is **starting the `Release` workflow**. Everything else is automated.
 
 #### Emergency Manual Release
 
@@ -490,11 +456,11 @@ git push origin main --tags
 
 ### Troubleshooting
 
-#### Release PR Not Created
+#### "Nothing to publish"
 
-**Cause**: No release-worthy commits since last release (only `docs:`, `chore:`, etc.)
+**Cause**: No release-worthy commits since last release
 
-**Solution**: This is normal. Release PR will be created when you add `feat:` or `fix:` commits.
+**Solution**: This is normal. Start the release again after adding `feat:` or `fix:` commits.
 
 #### Version Not Synced
 
@@ -517,7 +483,7 @@ git push
 
 1. Check GitHub Actions logs for error details
 2. Fix the issue in a new commit
-3. Push to main - release-please will update the release PR
+3. Push to main and start a new `Release` run. Don't use "Re-run jobs", which uses the old commit
 
 ### Best Practices
 
@@ -525,7 +491,7 @@ git push
 ✅ **Keep commits atomic** - One logical change per commit  
 ✅ **Write clear descriptions** - Helps generate good changelogs  
 ✅ **Test before merging** - Pre-commit hooks help, but verify manually too  
-✅ **Review release PRs carefully** - Changelog should accurately reflect changes
+✅ **Check the commits before releasing** - The changelog is built from them
 
 ❌ **Don't manually edit version numbers** - Let release-please handle it  
 ❌ **Don't skip commit conventions** - Breaks automatic changelog generation  
@@ -533,16 +499,13 @@ git push
 
 ### Release Checklist (Maintainers)
 
-Before merging a release PR:
+Before starting a release:
 
-- [ ] Changelog accurately reflects all changes
-- [ ] Version number follows semver correctly
-- [ ] All version references are synced (check the auto-commit)
-- [ ] CI tests pass
+- [ ] Commit messages since the last release describe all changes
 - [ ] No breaking changes without major version bump
 - [ ] Manual testing completed (if needed for critical changes)
 
-After merging:
+After the run finishes:
 
 - [ ] GitHub release published successfully
 - [ ] `Cheezasha.user.js` + libraries attached to release
@@ -550,11 +513,11 @@ After merging:
 
 ### Questions?
 
-- **How do I know what version will be released?** Check the release PR title
-- **Can I trigger a release manually?** No, releases are commit-driven only
+- **How do I know what version will be released?** It follows from the commit types since the last release (see Version Bumps)
+- **Can I trigger a release manually?** Yes, maintainers start every release with the `Release` workflow
 - **What if I make a mistake in a commit message?** Amend before pushing, or add a new commit
 - **Do I need to update CHANGELOG.md?** No, release-please generates it automatically
-- **When will my feature be released?** When a maintainer merges the next release PR
+- **When will my feature be released?** When a maintainer runs the next release
 
 ## Adding New Features
 
