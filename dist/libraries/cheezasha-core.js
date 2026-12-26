@@ -1,7 +1,7 @@
 /**
  * Cheezasha Core Library
  * Core infrastructure and API clients
- * Version: 3.23.1
+ * Version: 3.24.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -3967,6 +3967,7 @@
                 messageType === 'character_info_updated' ||
                 messageType === 'labyrinth_updated' ||
                 messageType === 'loadouts_updated' ||
+                messageType === 'talismans_updated' ||
                 messageType === 'setting_updated' ||
                 messageType === 'labyrinth_room_progress' ||
                 messageType === 'leaderboard_updated';
@@ -4899,6 +4900,20 @@
                 }
 
                 this.emit('items_updated', data);
+            });
+
+            // Handle talismans_updated (created, rerolled, slotted, unslotted or destroyed talismans)
+            this.webSocketHook.on('talismans_updated', (data) => {
+                if (!this.characterData) return;
+
+                const talismans = new Map((this.characterData.characterTalismans || []).map((t) => [t.id, t]));
+                for (const id of data.deletedTalismanIds || []) {
+                    talismans.delete(id);
+                }
+                for (const talisman of data.endCharacterTalismans || []) {
+                    talismans.set(talisman.id, talisman);
+                }
+                this.characterData.characterTalismans = [...talismans.values()];
             });
 
             // Handle market_listings_updated (market order changes)

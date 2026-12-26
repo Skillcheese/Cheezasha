@@ -1,7 +1,7 @@
 /**
  * Cheezasha Utils Library
  * All utility modules
- * Version: 3.23.1
+ * Version: 3.24.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -647,6 +647,7 @@
             ordinal: loadout.ordinal || 0,
             equipment,
             abilities,
+            talismanIdMap: loadout.talismanIdMap,
             food,
             drinks,
             abilityCombatTriggersMap: loadout.abilityCombatTriggersMap || {},

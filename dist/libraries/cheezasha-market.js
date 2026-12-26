@@ -1,7 +1,7 @@
 /**
  * Cheezasha Market Library
  * Market, inventory, and economy features
- * Version: 3.23.1
+ * Version: 3.24.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -19381,6 +19381,7 @@ self.onmessage = function (e) {
             ordinal: loadout.ordinal || 0,
             equipment,
             abilities,
+            talismanIdMap: loadout.talismanIdMap,
             food,
             drinks,
             abilityCombatTriggersMap: loadout.abilityCombatTriggersMap || {},
