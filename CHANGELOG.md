@@ -2,15 +2,13 @@
 
 ## [3.24.0](https://github.com/Skillcheese/Cheezasha/compare/v3.23.1...v3.24.0) (2026-12-26)
 
-
 ### Features
 
-* simulate the 12/23 patch combat mechanics and combat talismans ([30bd2e6](https://github.com/Skillcheese/Cheezasha/commit/30bd2e6f5727ef1a7f8cd34d2d140f23641f1a30))
-
+- simulate the 12/23 patch combat mechanics and combat talismans ([30bd2e6](https://github.com/Skillcheese/Cheezasha/commit/30bd2e6f5727ef1a7f8cd34d2d140f23641f1a30))
 
 ### Continuous Integration
 
-* do the whole release in one manually started run ([c9779f1](https://github.com/Skillcheese/Cheezasha/commit/c9779f1ff754c07a709b4e74c4f87493d94f3f95))
+- do the whole release in one manually started run ([c9779f1](https://github.com/Skillcheese/Cheezasha/commit/c9779f1ff754c07a709b4e74c4f87493d94f3f95))
 
 ## [3.23.1](https://github.com/Skillcheese/Cheezasha/compare/v3.23.0...v3.23.1) (2026-12-26)
 
