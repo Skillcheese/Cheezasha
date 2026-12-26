@@ -99,6 +99,7 @@ function buildSnapshot(loadout) {
         ordinal: loadout.ordinal || 0,
         equipment,
         abilities,
+        talismanIdMap: loadout.talismanIdMap,
         food,
         drinks,
         abilityCombatTriggersMap: loadout.abilityCombatTriggersMap || {},

@@ -81,6 +81,7 @@ class LabyrinthClearRate {
             this.injectRoomGridHighlights();
         };
         webSocketHook.on('loadouts_updated', this.loadoutsHandler);
+        webSocketHook.on('talismans_updated', this.loadoutsHandler);
 
         this.liveProgressHandler = (data) => this.onLiveProgress(data);
         webSocketHook.on('labyrinth_room_progress', this.liveProgressHandler);
@@ -126,6 +127,7 @@ class LabyrinthClearRate {
 
         if (this.loadoutsHandler) {
             webSocketHook.off('loadouts_updated', this.loadoutsHandler);
+            webSocketHook.off('talismans_updated', this.loadoutsHandler);
             this.loadoutsHandler = null;
         }
 

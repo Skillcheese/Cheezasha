@@ -7,6 +7,9 @@ class Buff {
         this.ratioBoost = buff.ratioBoost + (level - 1) * buff.ratioBoostLevelBonus;
         this.flatBoost = buff.flatBoost + (level - 1) * buff.flatBoostLevelBonus;
         this.duration = buff.duration;
+        this.ratioBoostCap = buff.ratioBoostCap ?? 0;
+        // When set, flatBoost is multiplied by the damage the same ability cast dealt (Shield Bash)
+        this.isPerDamageDealt = buff.isPerDamageDealt ?? false;
         this.multiplierForSkillHrid = buff.multiplierForSkillHrid ?? '';
         this.multiplierPerSkillLevel = buff.multiplierPerSkillLevel ?? 0;
     }

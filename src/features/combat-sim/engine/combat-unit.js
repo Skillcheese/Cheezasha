@@ -8,6 +8,15 @@ class CombatUnit {
     silenceExpireTime = null;
 
     isOutOfMana = false;
+    isCharging = false;
+    isBoss = false;
+
+    // Damage taken from gear rather than buffs (talismans)
+    baseDamageTaken = 0;
+    // Excess killing-blow damage waiting to be added to the next hit (Overkill)
+    overkillDamage = 0;
+    fortifyStacks = 0;
+    fortifyExpireTime = 0;
 
     // Base levels which don't change after initialization
     staminaLevel = 1;
@@ -58,6 +67,10 @@ class CombatUnit {
         smashEvasionRating: 11,
         rangedEvasionRating: 11,
         magicEvasionRating: 11,
+        dragonbreathAccuracyRating: 11,
+        dragonbreathMaxDamage: 11,
+        dragonbreathEvasionRating: 11,
+        dragonbreathResistance: 0,
         defensiveMaxDamage: 0,
         totalArmor: 0.2,
         totalWaterResistance: 0.4,
@@ -147,6 +160,13 @@ class CombatUnit {
             rangedExperience: 0,
             magicExperience: 0,
             retaliation: 0,
+            finisher: 0,
+            smite: 0,
+            shatter: 0,
+            overkill: 0,
+            echo: 0,
+            fortify: 0,
+            consistency: 0,
         },
     };
     combatBuffs = {};
@@ -248,7 +268,16 @@ class CombatUnit {
             this.combatDetails.rangedEvasionRating += baseRangedEvasion * boost.ratioBoost;
         }
 
-        this.combatDetails.combatStats.damageTaken = this.getBuffBoost('/buff_types/damage_taken').flatBoost;
+        // Dragonbreath ignores gear: it only uses the Attack level against the target's Defense level
+        this.combatDetails.dragonbreathAccuracyRating =
+            (10 + this.combatDetails.attackLevel) * (1 + accuracyRatioBoost) * (1 + accuracyRatioBoostFromFury);
+        this.combatDetails.dragonbreathMaxDamage =
+            (10 + this.combatDetails.attackLevel) * (1 + damageRatioBoost) * (1 + damageRatioBoostFromFury);
+        this.combatDetails.dragonbreathEvasionRating = 10 + this.combatDetails.defenseLevel;
+        this.combatDetails.dragonbreathResistance = this.getBuffBoost('/buff_types/dragonbreath_resistance').flatBoost;
+
+        this.combatDetails.combatStats.damageTaken =
+            this.baseDamageTaken + this.getBuffBoost('/buff_types/damage_taken').flatBoost;
 
         this.combatDetails.magicAccuracyRating =
             (10 + this.combatDetails.attackLevel) *
@@ -374,6 +403,29 @@ class CombatUnit {
         this.updateCombatDetails();
     }
 
+    /**
+     * Add several buffs with a single stat recalculation.
+     * @param {Object[]} buffs
+     * @param {number} currentTime
+     */
+    addBuffs(buffs, currentTime) {
+        for (const buff of buffs) {
+            buff.startTime = currentTime;
+            this.combatBuffs[buff.uniqueHrid] = buff;
+        }
+
+        this.updateCombatDetails();
+    }
+
+    /**
+     * Overall Resistance: average of armor and the average elemental resistance.
+     * @returns {number}
+     */
+    getOverallResistance() {
+        const { totalArmor, totalWaterResistance, totalNatureResistance, totalFireResistance } = this.combatDetails;
+        return (totalArmor + (totalWaterResistance + totalNatureResistance + totalFireResistance) / 3) / 2;
+    }
+
     removeBuff(buff) {
         if (!this.combatBuffs[buff.uniqueHrid]) {
             return;
@@ -464,6 +516,9 @@ class CombatUnit {
         this.combatBuffs = structuredClone(this.permanentBuffs);
         this.furyAmount = 0;
         this.furyExpireTime = 0;
+        this.overkillDamage = 0;
+        this.fortifyStacks = 0;
+        this.fortifyExpireTime = 0;
         this.updateCombatDetails();
     }
 
@@ -474,7 +529,8 @@ class CombatUnit {
         this.silenceExpireTime = null;
         this.isBlinded = false;
         this.blindExpireTime = null;
-        this.combatDetails.combatStats.damageTaken = 0;
+        this.isCharging = false;
+        this.combatDetails.combatStats.damageTaken = this.baseDamageTaken;
     }
 
     getBuffBoosts(type) {

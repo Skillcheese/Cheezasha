@@ -3,6 +3,7 @@ import CombatUnit from './combat-unit.js';
 import Consumable from './consumable.js';
 import Equipment from './equipment.js';
 import HouseRoom from './house-room.js';
+import { getTalismanCombatStats } from './talismans.js';
 
 class Player extends CombatUnit {
     equipment = {
@@ -22,6 +23,8 @@ class Player extends CombatUnit {
         '/equipment_types/charm': null,
         '/equipment_types/belt': null,
     };
+
+    talismanStats = {};
 
     constructor() {
         super();
@@ -46,6 +49,9 @@ class Player extends CombatUnit {
         for (const [key, value] of Object.entries(dto.equipment)) {
             player.equipment[key] = value ? Equipment.createFromDTO(value) : null;
         }
+
+        player.talismanStats = getTalismanCombatStats(dto.talismans, player.equipment['/equipment_types/belt']);
+        player.baseDamageTaken = player.talismanStats.damageTaken ?? 0;
 
         player.food = dto.food.map((food) => (food ? Consumable.createFromDTO(food) : null));
         player.drinks = dto.drinks.map((drink) => (drink ? Consumable.createFromDTO(drink) : null));
@@ -164,11 +170,18 @@ class Player extends CombatUnit {
             'retaliation',
             'maxHitpointsRatio',
             'maxManapointsRatio',
+            'finisher',
+            'smite',
+            'shatter',
+            'overkill',
+            'echo',
+            'fortify',
+            'consistency',
         ].forEach((stat) => {
             this.combatDetails.combatStats[stat] = Object.values(this.equipment)
                 .filter((equipment) => equipment != null)
                 .map((equipment) => equipment.getCombatStat(stat))
-                .reduce((prev, cur) => prev + cur, 0);
+                .reduce((prev, cur) => prev + cur, this.talismanStats[stat] ?? 0);
         });
 
         if (this.equipment['/equipment_types/pouch']) {

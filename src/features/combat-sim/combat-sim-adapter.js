@@ -40,7 +40,22 @@ export function buildGameDataPayload() {
         levelExperienceTable: clientData.levelExperienceTable,
         openableLootDropMap: clientData.openableLootDropMap,
         labyrinthCrateDetailMap: clientData.labyrinthCrateDetailMap,
+        talismanModifierDetailMap: clientData.talismanModifierDetailMap,
     };
+}
+
+/**
+ * Convert the game's talisman objects to DTOs, keeping only slotted ones.
+ * @param {Array<Object>} talismans
+ * @returns {Array<{slotIndex: number, modifiers: Array<{hrid: string, grade: number}>}>}
+ */
+function buildTalismanDTOs(talismans) {
+    return (talismans || [])
+        .filter((talisman) => talisman?.slotIndex > 0)
+        .map((talisman) => ({
+            slotIndex: talisman.slotIndex,
+            modifiers: (talisman.modifiers || []).map(({ hrid, grade }) => ({ hrid, grade })),
+        }));
 }
 
 /**
@@ -159,6 +174,8 @@ export function buildPlayerDTO() {
             };
         }
     }
+
+    dto.talismans = buildTalismanDTOs(characterData.characterTalismans);
 
     // Build trigger map (ability + consumable triggers combined)
     const triggerMap = {
@@ -449,6 +466,8 @@ function buildPartyMemberDTO(profile, clientData, battleData) {
             };
         }
     }
+
+    dto.talismans = buildTalismanDTOs(profile.profile?.slottedTalismans);
 
     // Try to get consumables from battle data first
     let battlePlayer = null;
@@ -823,6 +842,16 @@ export function applyLoadoutSnapshotToDTO(dto, snapshotName, gameData) {
         }
     }
     dto.equipment = newEquipment;
+
+    // Snapshots saved before talismans were captured have no map; keep the worn talismans for those
+    if (snapshot.talismanIdMap) {
+        const talismansById = new Map((characterData?.characterTalismans || []).map((t) => [t.id, t]));
+        dto.talismans = buildTalismanDTOs(
+            Object.entries(snapshot.talismanIdMap)
+                .filter(([, id]) => talismansById.has(id))
+                .map(([slot, id]) => ({ ...talismansById.get(id), slotIndex: Number(slot) }))
+        );
+    }
 
     // Ability levels come from current character (not the snapshot)
     // Use characterAbilities (all learned) not combatUnit.combatAbilities (equipped only)

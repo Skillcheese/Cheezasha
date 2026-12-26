@@ -24,6 +24,7 @@ class Monster extends CombatUnit {
         }
 
         this.enrageTime = gameMonster.enrageTime;
+        this.isBoss = gameMonster.isBoss ?? false;
 
         // Labyrinth scaling: ability levels scale by roomLevel / 100
         const labyrinthScaleFactor = this.roomLevel > 0 ? this.roomLevel / LABYRINTH_BASE_ROOM_LEVEL : 1;
@@ -163,6 +164,13 @@ class Monster extends CombatUnit {
             'autoAttackDamage',
             'abilityDamage',
             'retaliation',
+            'finisher',
+            'smite',
+            'shatter',
+            'overkill',
+            'echo',
+            'fortify',
+            'consistency',
         ].forEach((stat) => {
             if (gameMonster.combatDetails.combatStats[stat] == null) {
                 this.combatDetails.combatStats[stat] = 0;

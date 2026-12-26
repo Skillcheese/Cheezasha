@@ -911,6 +911,7 @@ export const COMBAT_STATS = new Set([
     'autoAttackDamage',
     'abilityDamage',
     'retaliation',
+    'finisher',
     'maxHitpointsRatio',
     'maxManapointsRatio',
 ]);
