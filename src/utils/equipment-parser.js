@@ -310,6 +310,51 @@ export function parseGatheringQuantityBonus(characterEquipment, itemDetailMap) {
 }
 
 /**
+ * Valid challenge success fields from game data
+ */
+const VALID_CHALLENGE_SUCCESS_FIELDS = [
+    'milkingChallengeSuccess',
+    'foragingChallengeSuccess',
+    'woodcuttingChallengeSuccess',
+    'cheesesmithingChallengeSuccess',
+    'craftingChallengeSuccess',
+    'tailoringChallengeSuccess',
+    'brewingChallengeSuccess',
+    'cookingChallengeSuccess',
+    'alchemyChallengeSuccess',
+    'enhancingChallengeSuccess',
+];
+
+/**
+ * Parse Challenge Success bonus from equipment (labyrinth skilling rooms and guild skilling trials only)
+ * @param {Map} characterEquipment - Equipment map
+ * @param {string} actionTypeHrid - Action type HRID
+ * @param {Object} itemDetailMap - Item details
+ * @returns {number} Total challenge success bonus (decimal, e.g. 0.14)
+ */
+export function parseChallengeSuccessBonus(characterEquipment, actionTypeHrid, itemDetailMap) {
+    return parseEquipmentStat(characterEquipment, itemDetailMap, {
+        skillSpecificField: getFieldForActionType(actionTypeHrid, 'ChallengeSuccess', VALID_CHALLENGE_SUCCESS_FIELDS),
+        genericField: 'skillingChallengeSuccess',
+        returnAsPercentage: false,
+    });
+}
+
+/**
+ * Parse Challenge Double Progress bonus from equipment
+ * @param {Map} characterEquipment - Equipment map
+ * @param {Object} itemDetailMap - Item details
+ * @returns {number} Total double progress bonus (decimal, e.g. 0.05)
+ */
+export function parseChallengeDoubleProgressBonus(characterEquipment, itemDetailMap) {
+    return parseEquipmentStat(characterEquipment, itemDetailMap, {
+        skillSpecificField: null,
+        genericField: 'skillingChallengeDoubleProgress',
+        returnAsPercentage: false,
+    });
+}
+
+/**
  * Valid rare find fields from game data
  */
 const VALID_RARE_FIND_FIELDS = [

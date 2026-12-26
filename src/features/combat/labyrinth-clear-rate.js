@@ -10,10 +10,11 @@ import webSocketHook from '../../core/websocket.js';
 import { buildPlayerDTO, buildGameDataPayload, applyLoadoutSnapshotToDTO } from '../combat-sim/combat-sim-adapter.js';
 import { runLabyrinthSimulation } from '../combat-sim/combat-sim-runner.js';
 import loadoutSnapshot from './loadout-snapshot.js';
+import { parseChallengeSuccessBonus, parseChallengeDoubleProgressBonus } from '../../utils/equipment-parser.js';
+import { calculateLabyrinthSuccessChance } from '../../utils/labyrinth-success.js';
 
 const ROOM_DURATION = 120;
 const BASE_SKILLING_TIME = 10;
-const BASE_SKILLING_SUCCESS = 0.7;
 const BASE_ENHANCING_TIME = 8;
 const UPGRADE_STEP = 0.01;
 const UPGRADE_SUCCESS_STEP = 0.005;
@@ -309,13 +310,24 @@ class LabyrinthClearRate {
         const actionSpeed = (totals[`${skillId}Speed`] || 0) + (totals.skillingSpeed || 0);
         const efficiency = (totals[`${skillId}Efficiency`] || 0) + (totals.skillingEfficiency || 0);
         // Challenge Success (tools and skilling equipment) raises the skilling room success rate
-        const success = (totals[`${skillId}Success`] || 0) + (totals[`${skillId}ChallengeSuccess`] || 0);
+        const success =
+            (totals[`${skillId}Success`] || 0) +
+            (totals[`${skillId}ChallengeSuccess`] || 0) +
+            (totals.skillingChallengeSuccess || 0);
+        const doubleProgress = totals.skillingChallengeDoubleProgress || 0;
         const gathering = totals.gatheringQuantity || 0;
 
         if (actionSpeed) buffs.push({ typeHrid: '/buff_types/action_speed', flatBoost: actionSpeed, ratioBoost: 0 });
         if (efficiency) buffs.push({ typeHrid: '/buff_types/efficiency', flatBoost: efficiency, ratioBoost: 0 });
         if (success) buffs.push({ typeHrid: `/buff_types/${skillId}_success`, flatBoost: 0, ratioBoost: success });
         if (gathering) buffs.push({ typeHrid: '/buff_types/gathering', flatBoost: gathering, ratioBoost: 0 });
+        if (doubleProgress) {
+            buffs.push({
+                typeHrid: '/buff_types/labyrinth_double_progress',
+                flatBoost: doubleProgress,
+                ratioBoost: 0,
+            });
+        }
 
         return buffs;
     }
@@ -361,6 +373,14 @@ class LabyrinthClearRate {
                 if (amount === 0) continue;
                 this.applyBuff(metrics, buff.typeHrid, amount, skillLevelType, skillSuccessType, skillId);
             }
+        }
+
+        // The game does not send challenge stats as equipment buffs, so read them from the worn items
+        if (!loadoutEquipBuffs) {
+            const equipment = dataManager.getEquipment();
+            const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap;
+            metrics.successBonus += parseChallengeSuccessBonus(equipment, actionTypeHrid, itemDetailMap);
+            metrics.doubleProgressBonus += parseChallengeDoubleProgressBonus(equipment, itemDetailMap);
         }
 
         const crateBuffs = this.getCrateBuffs();
@@ -416,9 +436,7 @@ class LabyrinthClearRate {
         const baseLevel = skill?.level || 1;
 
         const effectiveLevel = baseLevel + metrics.skillLevelBonus;
-        const levelDelta = effectiveLevel - roomLevel;
-        const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-        const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
+        const successChance = calculateLabyrinthSuccessChance(effectiveLevel, roomLevel, metrics.successBonus);
         const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus + (metrics.gatheringBonus || 0)));
 
         const workPower = effectiveLevel * (1 + metrics.efficiencyBonus);
@@ -464,9 +482,7 @@ class LabyrinthClearRate {
         const baseLevel = skill?.level || 1;
 
         const effectiveLevel = baseLevel + metrics.skillLevelBonus;
-        const levelDelta = effectiveLevel - roomLevel;
-        const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-        const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
+        const successChance = calculateLabyrinthSuccessChance(effectiveLevel, roomLevel, metrics.successBonus);
         const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus));
 
         const actionSeconds = BASE_ENHANCING_TIME / Math.max(0.05, 1 + metrics.actionSpeedBonus);
@@ -1708,9 +1724,7 @@ class LabyrinthClearRate {
      */
     computeSkillingClearWithParams(metrics, baseLevel, roomLevel) {
         const effectiveLevel = baseLevel + metrics.skillLevelBonus;
-        const levelDelta = effectiveLevel - roomLevel;
-        const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-        const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
+        const successChance = calculateLabyrinthSuccessChance(effectiveLevel, roomLevel, metrics.successBonus);
         const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus + (metrics.gatheringBonus || 0)));
 
         const workPower = effectiveLevel * (1 + metrics.efficiencyBonus);
@@ -1752,9 +1766,7 @@ class LabyrinthClearRate {
      */
     computeEnhancingClearWithParams(metrics, baseLevel, roomLevel) {
         const effectiveLevel = baseLevel + metrics.skillLevelBonus;
-        const levelDelta = effectiveLevel - roomLevel;
-        const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-        const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
+        const successChance = calculateLabyrinthSuccessChance(effectiveLevel, roomLevel, metrics.successBonus);
         const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus));
 
         const actionSeconds = BASE_ENHANCING_TIME / Math.max(0.05, 1 + metrics.actionSpeedBonus);

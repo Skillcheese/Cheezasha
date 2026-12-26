@@ -4,7 +4,12 @@
  * for use with LabyrinthClearRate.getSkillingMetricsFromOverrides().
  */
 
-import { parseEquipmentSpeedBonuses, parseEquipmentEfficiencyBonuses } from '../../utils/equipment-parser.js';
+import {
+    parseEquipmentSpeedBonuses,
+    parseEquipmentEfficiencyBonuses,
+    parseChallengeSuccessBonus,
+    parseChallengeDoubleProgressBonus,
+} from '../../utils/equipment-parser.js';
 
 const PRODUCTION_SKILLS = [
     '/action_types/alchemy',
@@ -53,6 +58,16 @@ export function buildEquipmentBuffsForSkill(editorEquipment, actionTypeHrid, ite
     const efficiencyBonus = parseEquipmentEfficiencyBonuses(equipMap, actionTypeHrid, itemDetailMap);
     if (efficiencyBonus > 0) {
         buffs.push({ typeHrid: '/buff_types/efficiency', flatBoost: efficiencyBonus / 100, ratioBoost: 0 });
+    }
+
+    const challengeSuccess = parseChallengeSuccessBonus(equipMap, actionTypeHrid, itemDetailMap);
+    if (challengeSuccess > 0) {
+        buffs.push({ typeHrid: '/buff_types/success_rate', flatBoost: challengeSuccess, ratioBoost: 0 });
+    }
+
+    const doubleProgress = parseChallengeDoubleProgressBonus(equipMap, itemDetailMap);
+    if (doubleProgress > 0) {
+        buffs.push({ typeHrid: '/buff_types/labyrinth_double_progress', flatBoost: doubleProgress, ratioBoost: 0 });
     }
 
     return buffs;
