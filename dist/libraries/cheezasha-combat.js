@@ -1,11 +1,11 @@
 /**
  * Cheezasha Combat Library
  * Combat, abilities, and combat stats features
- * Version: 3.23.0
+ * Version: 3.23.1
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (config, dataManager, domObserver, webSocketHook, storage, timerRegistry_js, domObserverHelpers_js, formatters_js, marketAPI, expectedValueCalculator, reactInput_js, enhancementMultipliers_js, profitHelpers_js, marketData_js, enhancementCalculator_js, enhancementConfig_js, teaParser_js, abilityCostCalculator_js, equipmentParser_js, profitConstants_js, efficiency_js, experienceParser_js, bonusRevenueCalculator_js, alchemyProfitCalculator, dom, houseCostCalculator_js) {
+(function (config, dataManager, domObserver, webSocketHook, storage, timerRegistry_js, domObserverHelpers_js, formatters_js, marketAPI, expectedValueCalculator, equipmentParser_js, reactInput_js, enhancementMultipliers_js, profitHelpers_js, marketData_js, enhancementCalculator_js, enhancementConfig_js, teaParser_js, abilityCostCalculator_js, profitConstants_js, efficiency_js, experienceParser_js, bonusRevenueCalculator_js, alchemyProfitCalculator, dom, houseCostCalculator_js) {
     'use strict';
 
     /**
@@ -9738,6 +9738,30 @@
     }
 
     /**
+     * Labyrinth Success Utility
+     * Success rate formula for labyrinth skilling and enhancing rooms.
+     */
+
+    const BASE_SKILLING_SUCCESS = 0.7;
+    const MIN_SKILLING_SUCCESS = 0.05;
+    const LEVEL_BONUS_ABOVE = 0.005;
+    const LEVEL_PENALTY_BELOW = 0.01;
+
+    /**
+     * Calculate the success chance of one attempt in a labyrinth skilling room.
+     * Game formula: MAX(5%, 0.70 * (1 + LevelBonus + ChallengeSuccess + Buffs))
+     * @param {number} effectiveLevel - Skill level including level buffs
+     * @param {number} roomLevel - Labyrinth room level
+     * @param {number} successBonus - Sum of Challenge Success and success rate buffs (decimal)
+     * @returns {number} Success chance (0.05-1)
+     */
+    function calculateLabyrinthSuccessChance(effectiveLevel, roomLevel, successBonus) {
+        const levelDelta = effectiveLevel - roomLevel;
+        const levelBonus = levelDelta * (levelDelta >= 0 ? LEVEL_BONUS_ABOVE : LEVEL_PENALTY_BELOW);
+        return Math.min(1, Math.max(MIN_SKILLING_SUCCESS, BASE_SKILLING_SUCCESS * (1 + levelBonus + successBonus)));
+    }
+
+    /**
      * Labyrinth Clear Rate Calculator
      * Shows expected clear time and success rate on labyrinth skilling and combat room tiles.
      */
@@ -9745,7 +9769,6 @@
 
     const ROOM_DURATION = 120;
     const BASE_SKILLING_TIME = 10;
-    const BASE_SKILLING_SUCCESS = 0.7;
     const BASE_ENHANCING_TIME = 8;
     const UPGRADE_STEP = 0.01;
     const UPGRADE_SUCCESS_STEP = 0.005;
@@ -10041,13 +10064,24 @@
             const actionSpeed = (totals[`${skillId}Speed`] || 0) + (totals.skillingSpeed || 0);
             const efficiency = (totals[`${skillId}Efficiency`] || 0) + (totals.skillingEfficiency || 0);
             // Challenge Success (tools and skilling equipment) raises the skilling room success rate
-            const success = (totals[`${skillId}Success`] || 0) + (totals[`${skillId}ChallengeSuccess`] || 0);
+            const success =
+                (totals[`${skillId}Success`] || 0) +
+                (totals[`${skillId}ChallengeSuccess`] || 0) +
+                (totals.skillingChallengeSuccess || 0);
+            const doubleProgress = totals.skillingChallengeDoubleProgress || 0;
             const gathering = totals.gatheringQuantity || 0;
 
             if (actionSpeed) buffs.push({ typeHrid: '/buff_types/action_speed', flatBoost: actionSpeed, ratioBoost: 0 });
             if (efficiency) buffs.push({ typeHrid: '/buff_types/efficiency', flatBoost: efficiency, ratioBoost: 0 });
             if (success) buffs.push({ typeHrid: `/buff_types/${skillId}_success`, flatBoost: 0, ratioBoost: success });
             if (gathering) buffs.push({ typeHrid: '/buff_types/gathering', flatBoost: gathering, ratioBoost: 0 });
+            if (doubleProgress) {
+                buffs.push({
+                    typeHrid: '/buff_types/labyrinth_double_progress',
+                    flatBoost: doubleProgress,
+                    ratioBoost: 0,
+                });
+            }
 
             return buffs;
         }
@@ -10093,6 +10127,14 @@
                     if (amount === 0) continue;
                     this.applyBuff(metrics, buff.typeHrid, amount, skillLevelType, skillSuccessType, skillId);
                 }
+            }
+
+            // The game does not send challenge stats as equipment buffs, so read them from the worn items
+            if (!loadoutEquipBuffs) {
+                const equipment = dataManager.getEquipment();
+                const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap;
+                metrics.successBonus += equipmentParser_js.parseChallengeSuccessBonus(equipment, actionTypeHrid, itemDetailMap);
+                metrics.doubleProgressBonus += equipmentParser_js.parseChallengeDoubleProgressBonus(equipment, itemDetailMap);
             }
 
             const crateBuffs = this.getCrateBuffs();
@@ -10148,9 +10190,7 @@
             const baseLevel = skill?.level || 1;
 
             const effectiveLevel = baseLevel + metrics.skillLevelBonus;
-            const levelDelta = effectiveLevel - roomLevel;
-            const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-            const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
+            const successChance = calculateLabyrinthSuccessChance(effectiveLevel, roomLevel, metrics.successBonus);
             const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus + (metrics.gatheringBonus || 0)));
 
             const workPower = effectiveLevel * (1 + metrics.efficiencyBonus);
@@ -10196,9 +10236,7 @@
             const baseLevel = skill?.level || 1;
 
             const effectiveLevel = baseLevel + metrics.skillLevelBonus;
-            const levelDelta = effectiveLevel - roomLevel;
-            const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-            const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
+            const successChance = calculateLabyrinthSuccessChance(effectiveLevel, roomLevel, metrics.successBonus);
             const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus));
 
             const actionSeconds = BASE_ENHANCING_TIME / Math.max(0.05, 1 + metrics.actionSpeedBonus);
@@ -11440,9 +11478,7 @@
          */
         computeSkillingClearWithParams(metrics, baseLevel, roomLevel) {
             const effectiveLevel = baseLevel + metrics.skillLevelBonus;
-            const levelDelta = effectiveLevel - roomLevel;
-            const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-            const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
+            const successChance = calculateLabyrinthSuccessChance(effectiveLevel, roomLevel, metrics.successBonus);
             const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus + (metrics.gatheringBonus || 0)));
 
             const workPower = effectiveLevel * (1 + metrics.efficiencyBonus);
@@ -11484,9 +11520,7 @@
          */
         computeEnhancingClearWithParams(metrics, baseLevel, roomLevel) {
             const effectiveLevel = baseLevel + metrics.skillLevelBonus;
-            const levelDelta = effectiveLevel - roomLevel;
-            const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-            const successChance = Math.min(1, Math.max(0, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus)));
+            const successChance = calculateLabyrinthSuccessChance(effectiveLevel, roomLevel, metrics.successBonus);
             const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus));
 
             const actionSeconds = BASE_ENHANCING_TIME / Math.max(0.05, 1 + metrics.actionSpeedBonus);
@@ -15593,6 +15627,16 @@
         const efficiencyBonus = equipmentParser_js.parseEquipmentEfficiencyBonuses(equipMap, actionTypeHrid, itemDetailMap);
         if (efficiencyBonus > 0) {
             buffs.push({ typeHrid: '/buff_types/efficiency', flatBoost: efficiencyBonus / 100, ratioBoost: 0 });
+        }
+
+        const challengeSuccess = equipmentParser_js.parseChallengeSuccessBonus(equipMap, actionTypeHrid, itemDetailMap);
+        if (challengeSuccess > 0) {
+            buffs.push({ typeHrid: '/buff_types/success_rate', flatBoost: challengeSuccess, ratioBoost: 0 });
+        }
+
+        const doubleProgress = equipmentParser_js.parseChallengeDoubleProgressBonus(equipMap, itemDetailMap);
+        if (doubleProgress > 0) {
+            buffs.push({ typeHrid: '/buff_types/labyrinth_double_progress', flatBoost: doubleProgress, ratioBoost: 0 });
         }
 
         return buffs;
@@ -39271,4 +39315,4 @@ self.onmessage = function (e) {
 
     console.log('[Cheezasha] Combat library loaded');
 
-})(Cheezasha.Core.config, Cheezasha.Core.dataManager, Cheezasha.Core.domObserver, Cheezasha.Core.webSocketHook, Cheezasha.Core.storage, Cheezasha.Utils.timerRegistry, Cheezasha.Utils.domObserverHelpers, Cheezasha.Utils.formatters, Cheezasha.Core.marketAPI, Cheezasha.Market.expectedValueCalculator, Cheezasha.Utils.reactInput, Cheezasha.Utils.enhancementMultipliers, Cheezasha.Utils.profitHelpers, Cheezasha.Utils.marketData, Cheezasha.Utils.enhancementCalculator, Cheezasha.Utils.enhancementConfig, Cheezasha.Utils.teaParser, Cheezasha.Utils.abilityCalc, Cheezasha.Utils.equipmentParser, Cheezasha.Utils.profitConstants, Cheezasha.Utils.efficiency, Cheezasha.Utils.experienceParser, Cheezasha.Utils.bonusRevenueCalculator, Cheezasha.Market.alchemyProfitCalculator, Cheezasha.Utils.dom, Cheezasha.Utils.houseCostCalculator);
+})(Cheezasha.Core.config, Cheezasha.Core.dataManager, Cheezasha.Core.domObserver, Cheezasha.Core.webSocketHook, Cheezasha.Core.storage, Cheezasha.Utils.timerRegistry, Cheezasha.Utils.domObserverHelpers, Cheezasha.Utils.formatters, Cheezasha.Core.marketAPI, Cheezasha.Market.expectedValueCalculator, Cheezasha.Utils.equipmentParser, Cheezasha.Utils.reactInput, Cheezasha.Utils.enhancementMultipliers, Cheezasha.Utils.profitHelpers, Cheezasha.Utils.marketData, Cheezasha.Utils.enhancementCalculator, Cheezasha.Utils.enhancementConfig, Cheezasha.Utils.teaParser, Cheezasha.Utils.abilityCalc, Cheezasha.Utils.profitConstants, Cheezasha.Utils.efficiency, Cheezasha.Utils.experienceParser, Cheezasha.Utils.bonusRevenueCalculator, Cheezasha.Market.alchemyProfitCalculator, Cheezasha.Utils.dom, Cheezasha.Utils.houseCostCalculator);

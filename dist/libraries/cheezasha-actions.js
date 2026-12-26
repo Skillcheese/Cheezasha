@@ -1,7 +1,7 @@
 /**
  * Cheezasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.23.0
+ * Version: 3.23.1
  * License: CC-BY-NC-SA-4.0
  */
 

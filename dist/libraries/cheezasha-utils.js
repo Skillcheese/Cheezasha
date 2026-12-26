@@ -1,7 +1,7 @@
 /**
  * Cheezasha Utils Library
  * All utility modules
- * Version: 3.23.0
+ * Version: 3.23.1
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1264,6 +1264,51 @@
     }
 
     /**
+     * Valid challenge success fields from game data
+     */
+    const VALID_CHALLENGE_SUCCESS_FIELDS = [
+        'milkingChallengeSuccess',
+        'foragingChallengeSuccess',
+        'woodcuttingChallengeSuccess',
+        'cheesesmithingChallengeSuccess',
+        'craftingChallengeSuccess',
+        'tailoringChallengeSuccess',
+        'brewingChallengeSuccess',
+        'cookingChallengeSuccess',
+        'alchemyChallengeSuccess',
+        'enhancingChallengeSuccess',
+    ];
+
+    /**
+     * Parse Challenge Success bonus from equipment (labyrinth skilling rooms and guild skilling trials only)
+     * @param {Map} characterEquipment - Equipment map
+     * @param {string} actionTypeHrid - Action type HRID
+     * @param {Object} itemDetailMap - Item details
+     * @returns {number} Total challenge success bonus (decimal, e.g. 0.14)
+     */
+    function parseChallengeSuccessBonus(characterEquipment, actionTypeHrid, itemDetailMap) {
+        return parseEquipmentStat(characterEquipment, itemDetailMap, {
+            skillSpecificField: getFieldForActionType(actionTypeHrid, 'ChallengeSuccess', VALID_CHALLENGE_SUCCESS_FIELDS),
+            genericField: 'skillingChallengeSuccess',
+            returnAsPercentage: false,
+        });
+    }
+
+    /**
+     * Parse Challenge Double Progress bonus from equipment
+     * @param {Map} characterEquipment - Equipment map
+     * @param {Object} itemDetailMap - Item details
+     * @returns {number} Total double progress bonus (decimal, e.g. 0.05)
+     */
+    function parseChallengeDoubleProgressBonus(characterEquipment, itemDetailMap) {
+        return parseEquipmentStat(characterEquipment, itemDetailMap, {
+            skillSpecificField: null,
+            genericField: 'skillingChallengeDoubleProgress',
+            returnAsPercentage: false,
+        });
+    }
+
+    /**
      * Valid rare find fields from game data
      */
     const VALID_RARE_FIND_FIELDS = [
@@ -1432,6 +1477,8 @@
     var equipmentParser = /*#__PURE__*/Object.freeze({
         __proto__: null,
         debugEquipmentSpeedBonuses: debugEquipmentSpeedBonuses,
+        parseChallengeDoubleProgressBonus: parseChallengeDoubleProgressBonus,
+        parseChallengeSuccessBonus: parseChallengeSuccessBonus,
         parseEquipmentEfficiencyBonuses: parseEquipmentEfficiencyBonuses,
         parseEquipmentEfficiencyBreakdown: parseEquipmentEfficiencyBreakdown,
         parseEquipmentSpeedBonuses: parseEquipmentSpeedBonuses,
