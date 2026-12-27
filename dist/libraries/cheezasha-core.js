@@ -1,7 +1,7 @@
 /**
  * Cheezasha Core Library
  * Core infrastructure and API clients
- * Version: 3.24.2
+ * Version: 3.24.3
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -342,6 +342,29 @@
         }
 
         /**
+         * Save a frequently changing value at most once per interval. Later values replace the one
+         * waiting to be saved; flushAll() saves it early, on page close or character switch.
+         * @param {string} key - Storage key
+         * @param {*} value - Value to store
+         * @param {string} storeName - Object store name
+         * @param {number} interval - Longest time a value waits to be saved, in ms
+         */
+        setThrottled(key, value, storeName = 'settings', interval = 60000) {
+            if (!this.db) {
+                console.warn(`[Storage] Database not available, cannot save key: ${key}`);
+                return;
+            }
+
+            const timerKey = `${storeName}:${key}`;
+            const pending = this.pendingWrites.get(timerKey);
+            if (pending && this.saveDebounceTimers.has(timerKey)) {
+                pending.value = value;
+            } else {
+                this._debouncedSave(key, value, storeName, interval);
+            }
+        }
+
+        /**
          * Internal: Save to IndexedDB (immediate)
          * @private
          */
@@ -371,7 +394,7 @@
          * Internal: Debounced save
          * @private
          */
-        _debouncedSave(key, value, storeName) {
+        _debouncedSave(key, value, storeName, delay = this.SAVE_DEBOUNCE_DELAY) {
             const timerKey = `${storeName}:${key}`;
 
             const existing = this.pendingWrites.get(timerKey);
@@ -427,7 +450,7 @@
                     for (const r of pending.resolvers) {
                         r(true);
                     }
-                }, this.SAVE_DEBOUNCE_DELAY);
+                }, delay);
 
                 this.saveDebounceTimers.set(timerKey, timer);
             });
@@ -2560,7 +2583,7 @@
                     default: 0,
                     min: 0,
                     max: 32,
-                    help: 'Maximum Web Worker threads for simulations (0 = auto, uses all available cores)',
+                    help: 'Maximum Web Worker threads for simulations (0 = auto, leaves one CPU core free for the game)',
                 },
                 combatStats: {
                     id: 'combatStats',
@@ -4011,10 +4034,6 @@
             try {
                 const data = JSON.parse(message);
                 const parsedMessageType = data.type;
-
-                if (parsedMessageType && /abilit/i.test(parsedMessageType)) {
-                    console.log('[Cheezasha][trace] ability-related websocket message:', parsedMessageType, data);
-                }
 
                 // Save critical data to GM storage for Combat Sim export
                 this.saveCombatSimData(parsedMessageType, message);
@@ -6737,6 +6756,10 @@
             // every new node resets the timer — this caps how long a handler's queue can grow before
             // being forced to flush, so it never has to process a huge backlog in one synchronous burst.
             this.MAX_DEBOUNCE_WAIT = 250;
+            // Class names inside the node being dispatched, collected at most once per node and shared
+            // by all onClass handlers (see getSubtreeClasses)
+            this.subtreeClassesNode = null;
+            this.subtreeClasses = '';
         }
 
         /**
@@ -6782,6 +6805,8 @@
                                     console.error(`[DOM Observer] Handler error (${handler.name}):`, error);
                                 }
                             });
+
+                            this.subtreeClassesNode = null;
                         }
                     }
                 });
@@ -6795,6 +6820,28 @@
             };
 
             startObserver();
+        }
+
+        /**
+         * Get the distinct class attributes of all descendants of a node, joined into one string.
+         *
+         * With 100+ onClass handlers, running querySelectorAll per handler on every inserted subtree
+         * was the main cost of large DOM changes. Most subtrees contain nothing a handler is looking
+         * for, and checking this string rules that out without touching the DOM again.
+         * @param {Element} node
+         * @returns {string}
+         * @private
+         */
+        getSubtreeClasses(node) {
+            if (this.subtreeClassesNode !== node) {
+                const classes = new Set();
+                for (const element of node.querySelectorAll('[class]')) {
+                    classes.add(element.getAttribute('class'));
+                }
+                this.subtreeClasses = Array.from(classes).join('\n');
+                this.subtreeClassesNode = node;
+            }
+            return this.subtreeClasses;
         }
 
         /**
@@ -6947,10 +6994,14 @@
                 },
                 {
                     ...options,
-                    // Skip debounce-queue bookkeeping entirely for nodes that neither match
-                    // nor could contain a match (leaf nodes with no children) — see the
-                    // dispatch-loop comment in start() for why this matters.
-                    shouldQueue: (node) => nodeMatchesClass(node) || node.childElementCount > 0,
+                    // Skip nodes that neither match nor contain a match, before any debounce-queue
+                    // bookkeeping. Elements added to the subtree later are dispatched on their own.
+                    shouldQueue: (node) => {
+                        if (nodeMatchesClass(node)) return true;
+                        if (!(node.childElementCount > 0)) return false;
+                        const subtreeClasses = this.getSubtreeClasses(node);
+                        return classArray.some((targetClass) => subtreeClasses.includes(targetClass));
+                    },
                 }
             );
         }
@@ -6991,19 +7042,55 @@
      */
     const featureInstances = new Map();
 
+    // Longest time features may initialize back to back before the page gets a turn
+    const INIT_SLICE_MS = 10;
+
+    // Incremented by every cleanup, so that an initialization it interrupted can tell and stop
+    let cleanupCount = 0;
+
+    /**
+     * Let the browser handle input and rendering before continuing.
+     * Uses a message instead of setTimeout, which hidden tabs throttle to once per second.
+     * @returns {Promise<void>}
+     */
+    function yieldToPage() {
+        return new Promise((resolve) => {
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = () => {
+                port1.close();
+                resolve();
+            };
+            port2.postMessage(null);
+        });
+    }
+
     /**
      * Initialize all enabled features
-     * @returns {Promise<void>}
+     * @returns {Promise<boolean>} False if a character switch interrupted the initialization
      */
     async function initializeFeatures() {
         // Block feature initialization during character switch
         if (dataManager.getIsCharacterSwitching()) {
-            return;
+            return true;
         }
 
         const errors = [];
+        const startedAt = cleanupCount;
+        let sliceStart = performance.now();
+        let isInterrupted = false;
 
         for (const feature of featureRegistry) {
+            if (performance.now() - sliceStart > INIT_SLICE_MS) {
+                await yieldToPage();
+                sliceStart = performance.now();
+            }
+
+            // The character was switched meanwhile: the switch handler initializes all features again
+            if (cleanupCount !== startedAt) {
+                isInterrupted = true;
+                break;
+            }
+
             try {
                 const isEnabled = feature.customCheck ? feature.customCheck() : config.isFeatureEnabled(feature.key);
 
@@ -7037,6 +7124,8 @@
         if (errors.length > 0) {
             console.error(`[Cheezasha] ${errors.length} feature(s) failed to initialize`, errors);
         }
+
+        return !isInterrupted;
     }
 
     /**
@@ -7045,6 +7134,7 @@
      * @returns {Promise<void>}
      */
     async function cleanupFeatures() {
+        cleanupCount++;
         const cleanupPromises = [];
 
         for (const feature of featureRegistry) {
@@ -7178,41 +7268,55 @@
 
         // Handle character_switched event (re-initialization phase)
         dataManager.on('character_switched', async (_data) => {
-            // Prevent multiple overlapping reinits
+            // Prevent multiple overlapping reinits. If the cleanup of this switch interrupted the
+            // running one, that one starts over by itself.
             if (reinitScheduled) {
                 return;
             }
 
             reinitScheduled = true;
 
-            // Force cleanup of dungeon tracker UI (safety measure)
-            const dungeonTrackerFeature = getFeature('dungeonTrackerUI');
-            if (dungeonTrackerFeature && typeof dungeonTrackerFeature.cleanup === 'function') {
-                dungeonTrackerFeature.cleanup();
-            }
+            let isComplete;
+            do {
+                isComplete = await reinitializeFeatures(cleanupPromise);
+            } while (!isComplete);
 
-            try {
-                // Wait for cleanup to complete (with safety timeout)
-                if (cleanupPromise) {
-                    await Promise.race([cleanupPromise, new Promise((resolve) => setTimeout(resolve, 500))]);
-                }
-
-                // CRITICAL: Load settings BEFORE any feature initialization
-                // This ensures all features see the new character's settings
-                await config.loadSettings();
-                config.applyColorSettings();
-
-                // Small delay to ensure game state is stable
-                await new Promise((resolve) => setTimeout(resolve, 50));
-
-                // Now re-initialize all features with fresh settings
-                await initializeFeatures();
-            } catch (error) {
-                console.error('[FeatureRegistry] Error during feature reinitialization:', error);
-            } finally {
-                reinitScheduled = false;
-            }
+            reinitScheduled = false;
         });
+    }
+
+    /**
+     * Initialize all features for the character that was just switched to
+     * @param {Promise<void>|null} cleanupPromise - Resolves when the cleanup of this switch is complete
+     * @returns {Promise<boolean>} False if another character switch interrupted it
+     */
+    async function reinitializeFeatures(cleanupPromise) {
+        // Force cleanup of dungeon tracker UI (safety measure)
+        const dungeonTrackerFeature = getFeature('dungeonTrackerUI');
+        if (dungeonTrackerFeature && typeof dungeonTrackerFeature.cleanup === 'function') {
+            dungeonTrackerFeature.cleanup();
+        }
+
+        try {
+            // Wait for cleanup to complete (with safety timeout)
+            if (cleanupPromise) {
+                await Promise.race([cleanupPromise, new Promise((resolve) => setTimeout(resolve, 500))]);
+            }
+
+            // CRITICAL: Load settings BEFORE any feature initialization
+            // This ensures all features see the new character's settings
+            await config.loadSettings();
+            config.applyColorSettings();
+
+            // Small delay to ensure game state is stable
+            await new Promise((resolve) => setTimeout(resolve, 50));
+
+            // Now re-initialize all features with fresh settings
+            return await initializeFeatures();
+        } catch (error) {
+            console.error('[FeatureRegistry] Error during feature reinitialization:', error);
+            return true;
+        }
     }
 
     /**
@@ -7616,6 +7720,7 @@
             // Current market data
             this.marketData = null;
             this.lastFetchTimestamp = null;
+            this.cacheTimestamp = null; // When marketData was cached (ms), mirrors CACHE_KEY_TIMESTAMP
             this.errorLog = [];
 
             // Price patches from order book data (fresher than API)
@@ -7634,9 +7739,16 @@
         async fetch(forceFetch = false) {
             // Check cache first (unless force fetch)
             if (!forceFetch) {
+                // Data in memory is still valid: nothing changed, so no storage read and no notification
+                if (this.marketData && this.isCacheFresh(this.cacheTimestamp)) {
+                    networkAlert.hide();
+                    return this.marketData;
+                }
+
                 const cached = await this.getCachedData();
                 if (cached) {
                     this.marketData = cached.data;
+                    this.cacheTimestamp = cached.cachedAt;
                     // API timestamp is in seconds, convert to milliseconds for comparison with Date.now()
                     this.lastFetchTimestamp = cached.timestamp * 1000;
                     // Load patches from storage
@@ -7735,28 +7847,34 @@
 
         /**
          * Get cached data if valid
-         * @returns {Promise<Object|null>} { data, timestamp } or null if invalid/expired
+         * @returns {Promise<Object|null>} { data, timestamp, cachedAt } or null if invalid/expired
          */
         async getCachedData() {
+            // Check the small timestamp first so an expired cache never loads the full market JSON
             const cachedTimestamp = await storage.get(this.CACHE_KEY_TIMESTAMP, 'settings', null);
-            const cachedData = await storage.getJSON(this.CACHE_KEY_DATA, 'settings', null);
-
-            if (!cachedTimestamp || !cachedData) {
+            if (!this.isCacheFresh(cachedTimestamp)) {
                 return null;
             }
 
-            // Check if cache is still valid
-            const now = Date.now();
-            const age = now - cachedTimestamp;
-
-            if (age > this.CACHE_DURATION) {
+            const cachedData = await storage.getJSON(this.CACHE_KEY_DATA, 'settings', null);
+            if (!cachedData) {
                 return null;
             }
 
             return {
                 data: cachedData.marketData,
                 timestamp: cachedData.timestamp,
+                cachedAt: cachedTimestamp,
             };
+        }
+
+        /**
+         * Check if data cached at the given time is still within the cache duration
+         * @param {number|null} cachedAt - Cache time in milliseconds
+         * @returns {boolean} True if still valid
+         */
+        isCacheFresh(cachedAt) {
+            return !!cachedAt && Date.now() - cachedAt <= this.CACHE_DURATION;
         }
 
         /**
@@ -7764,8 +7882,9 @@
          * @param {Object} data - API response to cache
          */
         cacheData(data) {
+            this.cacheTimestamp = Date.now();
             storage.setJSON(this.CACHE_KEY_DATA, data, 'settings');
-            storage.set(this.CACHE_KEY_TIMESTAMP, Date.now(), 'settings');
+            storage.set(this.CACHE_KEY_TIMESTAMP, this.cacheTimestamp, 'settings');
         }
 
         /**
@@ -7925,13 +8044,22 @@
          * @param {number|null} bid - Top bid price (null if no bids)
          */
         updatePrice(itemHrid, enhancementLevel, ask, bid) {
-            const key = `${itemHrid}:${enhancementLevel}`;
+            this.updatePrices([{ itemHrid, enhancementLevel, ask, bid }]);
+        }
 
-            this.pricePatchs[key] = {
-                a: ask,
-                b: bid,
-                timestamp: Date.now(),
-            };
+        /**
+         * Update several prices from order book data, saving and notifying only once
+         * @param {Array<{itemHrid: string, enhancementLevel: number, ask: number|null, bid: number|null}>} updates
+         */
+        updatePrices(updates) {
+            if (updates.length === 0) {
+                return;
+            }
+
+            const timestamp = Date.now();
+            for (const { itemHrid, enhancementLevel, ask, bid } of updates) {
+                this.pricePatchs[`${itemHrid}:${enhancementLevel}`] = { a: ask, b: bid, timestamp };
+            }
 
             // Save patches to storage (debounced via storage module)
             this.savePatches();
@@ -8023,6 +8151,7 @@
             // Clear in-memory state
             this.marketData = null;
             this.lastFetchTimestamp = null;
+            this.cacheTimestamp = null;
 
             // Force fresh fetch
             return await this.fetch(true);

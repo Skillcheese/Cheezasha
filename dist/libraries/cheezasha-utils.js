@@ -1,7 +1,7 @@
 /**
  * Cheezasha Utils Library
  * All utility modules
- * Version: 3.24.2
+ * Version: 3.24.3
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -933,11 +933,34 @@
      */
 
 
+    // Open passes and the contexts resolved in them. Production builds bundle a copy of this module into
+    // several libraries, so the state is shared through the global object.
+    const PASS_KEY = '__cheezashaActionContextPass';
+    if (!globalThis[PASS_KEY]) {
+        globalThis[PASS_KEY] = { depth: 0, contexts: new Map() };
+    }
+    const pass = globalThis[PASS_KEY];
+
     /**
      * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
      * @returns {{equipment: Map, drinks: Array}}
      */
     function resolveActionContext(actionTypeHrid) {
+        if (pass.depth === 0) return computeActionContext(actionTypeHrid);
+
+        let context = pass.contexts.get(actionTypeHrid);
+        if (!context) {
+            context = computeActionContext(actionTypeHrid);
+            pass.contexts.set(actionTypeHrid, context);
+        }
+        return { equipment: context.equipment, drinks: [...context.drinks] };
+    }
+
+    /**
+     * @param {string} actionTypeHrid
+     * @returns {{equipment: Map, drinks: Array}}
+     */
+    function computeActionContext(actionTypeHrid) {
         const rawDrinks =
             loadoutSnapshot.getSnapshotDrinksForSkill(actionTypeHrid) ?? dataManager.getActionDrinkSlots(actionTypeHrid);
 
@@ -2980,6 +3003,23 @@
         return Math.max(MIN_ACTION_TIME_SECONDS, baseActionTime / speedMultiplier);
     }
 
+    // Recent results, least recently used first. The calculation is pure but costs a matrix inversion.
+    const RESULT_CACHE_SIZE = 200;
+    const resultCache = new Map();
+
+    /**
+     * Copy a result so that callers can't change the cached one.
+     * @param {Object} result
+     * @returns {Object}
+     */
+    function copyResult(result) {
+        return {
+            ...result,
+            successRates: result.successRates.map((rate) => ({ ...rate })),
+            visitCounts: [...result.visitCounts],
+        };
+    }
+
     /**
      * Calculate enhancement statistics using Markov Chain matrix inversion
      * @param {Object} params - Enhancement parameters
@@ -3015,6 +3055,26 @@
         }
         if (protectFrom < 0 || protectFrom > targetLevel) {
             throw new Error('Protection level must be between 0 and target level');
+        }
+
+        const cacheKey = [
+            enhancingLevel,
+            toolBonus,
+            speedBonus,
+            itemLevel,
+            targetLevel,
+            startLevel,
+            protectFrom,
+            blessedTea,
+            guzzlingBonus,
+        ]
+            .map((value) => `${typeof value}:${value}`)
+            .join('|');
+        const cached = resultCache.get(cacheKey);
+        if (cached) {
+            resultCache.delete(cacheKey);
+            resultCache.set(cacheKey, cached);
+            return copyResult(cached);
         }
 
         // Calculate success rate multiplier
@@ -3095,7 +3155,7 @@
         const perActionTime = Math.max(MIN_ACTION_TIME_SECONDS, baseActionTime / speedMultiplier);
         const totalTime = perActionTime * attempts;
 
-        return {
+        const result = {
             attempts: attempts, // Keep exact decimal value for calculations
             attemptsRounded: Math.round(attempts), // Rounded for display
             protectionCount: protects, // Keep decimal precision
@@ -3115,6 +3175,12 @@
             // Expected number of times each state is visited (from fundamental matrix M)
             visitCounts: Array.from({ length: targetLevel }, (_, i) => M.get([startLevel, i])),
         };
+
+        resultCache.set(cacheKey, result);
+        if (resultCache.size > RESULT_CACHE_SIZE) {
+            resultCache.delete(resultCache.keys().next().value);
+        }
+        return copyResult(result);
     }
 
     var enhancementCalculator = /*#__PURE__*/Object.freeze({
@@ -3139,10 +3205,21 @@
     const _costCache = new Map();
     const _chainTimeCache = new Map();
 
-    marketAPI.on(() => {
+    // Cached values also depend on artisan tea, gear and custom prices, which send no market update
+    const CACHE_MAX_AGE_MS = 2 * 60 * 1000;
+    let _cachesClearedAt = 0;
+
+    function clearCaches() {
         _costCache.clear();
         _chainTimeCache.clear();
-    });
+        _cachesClearedAt = Date.now();
+    }
+
+    function clearStaleCaches() {
+        if (Date.now() - _cachesClearedAt > CACHE_MAX_AGE_MS) clearCaches();
+    }
+
+    marketAPI.on(clearCaches);
 
     /**
      * Calculate production cost from crafting recipe
@@ -3153,6 +3230,7 @@
      */
     function getProductionCost(itemHrid, mode = 'ask') {
         const cacheKey = `${itemHrid}|${mode}`;
+        clearStaleCaches();
         if (_costCache.has(cacheKey)) return _costCache.get(cacheKey);
         const result = _computeProductionCost(itemHrid, mode);
         _costCache.set(cacheKey, result);
@@ -4438,8 +4516,48 @@
         };
     }
 
+    /**
+     * Coalesce a burst of calls into one trailing callback. The callback runs `delay` ms after the
+     * last call, but never later than `maxWait` ms after the first one, so sustained activity can't
+     * postpone it forever.
+     * @param {Function} callback - Called without arguments
+     * @param {Object} [options]
+     * @param {number} [options.delay=100] - Quiet time before the callback runs, in ms
+     * @param {number} [options.maxWait=250] - Longest time a call may wait, in ms
+     * @returns {{ schedule: () => void, cancel: () => void }}
+     */
+    function createCoalescedCallback(callback, { delay = 100, maxWait = 250 } = {}) {
+        let timer = null;
+        let windowStart = 0;
+
+        const run = () => {
+            timer = null;
+            callback();
+        };
+
+        const schedule = () => {
+            const now = Date.now();
+            if (timer === null) {
+                windowStart = now;
+            } else {
+                // Past the deadline the pending timer is already due; re-arming could starve it
+                if (now - windowStart >= maxWait) return;
+                clearTimeout(timer);
+            }
+            timer = setTimeout(run, Math.min(delay, windowStart + maxWait - now));
+        };
+
+        const cancel = () => {
+            clearTimeout(timer);
+            timer = null;
+        };
+
+        return { schedule, cancel };
+    }
+
     var timerRegistry = /*#__PURE__*/Object.freeze({
         __proto__: null,
+        createCoalescedCallback: createCoalescedCallback,
         createTimerRegistry: createTimerRegistry
     });
 
@@ -10649,12 +10767,32 @@ self.onmessage = function (e) {
         return null;
     }
 
+    // actionDetailMap (static game data) → Map of action type → [hrid, action] entries
+    const actionEntriesByType = new WeakMap();
+
     /**
-     * Get all actions for a skill that the player can do
-     * @param {string} skillName - Skill name
-     * @param {number} playerLevel - Player's skill level
-     * @returns {Array<Object>} Array of action details
+     * Get all [hrid, action] entries of one action type, in game data order.
+     * @param {Object} actionDetailMap
+     * @param {string} actionType
+     * @returns {Array<[string, Object]>}
      */
+    function getActionEntries(actionDetailMap, actionType) {
+        let byType = actionEntriesByType.get(actionDetailMap);
+        if (!byType) {
+            byType = new Map();
+            for (const entry of Object.entries(actionDetailMap)) {
+                const entries = byType.get(entry[1].type);
+                if (entries) {
+                    entries.push(entry);
+                } else {
+                    byType.set(entry[1].type, [entry]);
+                }
+            }
+            actionEntriesByType.set(actionDetailMap, byType);
+        }
+        return byType.get(actionType) || [];
+    }
+
     /**
      * Get all actions for a skill, separating available from excluded
      * @param {string} skillName - Skill name
@@ -10671,8 +10809,7 @@ self.onmessage = function (e) {
         const available = [];
         const excluded = [];
 
-        for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.type !== actionType) continue;
+        for (const [hrid, action] of getActionEntries(gameData.actionDetailMap, actionType)) {
             if (selectedActionHrids && !selectedActionHrids.has(hrid)) continue;
 
             const requiredLevel = action.levelRequirement?.level || 1;
@@ -10700,8 +10837,7 @@ self.onmessage = function (e) {
         if (!actionType) return [];
 
         const result = [];
-        for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.type !== actionType) continue;
+        for (const [hrid, action] of getActionEntries(gameData.actionDetailMap, actionType)) {
             const requiredLevel = action.levelRequirement?.level || 1;
             result.push({ hrid, name: action.name, requiredLevel, available: playerLevel >= requiredLevel });
         }
@@ -11169,10 +11305,11 @@ self.onmessage = function (e) {
      * Compute Coinify/Decompose/Transmute rates for every alchemizable item at or below the player's
      * level, each with its own optimal tea combo — unlike other skills' single action-list loop,
      * alchemy's "actions" are per-item, so every eligible item/action-type pair is evaluated.
+     * Yields after each pair so long runs can be time-sliced; the array is the return value.
      * @returns {Array<{name: string, hrid: string, actionType: string, requiredLevel: number,
      *  xpPerHour: number, profitPerHour: number, teaHrids: Array<string>}>}
      */
-    function getAlchemyActionRates(
+    function* iterateAlchemyActionRates(
         playerLevel,
         goal,
         equipment,
@@ -11192,6 +11329,8 @@ self.onmessage = function (e) {
 
             for (const actionType of ALCHEMY_ACTION_TYPES) {
                 if (!isAlchemyActionEligible(actionType, detail)) continue;
+
+                yield;
 
                 const alchemyContext = { actionType, itemHrid };
                 const optimalResult = findOptimalTeas(
@@ -11380,6 +11519,25 @@ self.onmessage = function (e) {
      * @returns {Array<{name: string, hrid: string, requiredLevel: number, xpPerHour: number, profitPerHour: number, teaHrids: Array<string>}>}
      */
     function getSkillActionRates(skillName, playerLevel, goal, globalBestProfit = null, overrides = null) {
+        return runToCompletion(iterateSkillActionRates(skillName, playerLevel, goal, globalBestProfit, overrides));
+    }
+
+    /**
+     * Drain a generator synchronously.
+     * @param {Generator} iterator
+     * @returns {*} The generator's return value
+     */
+    function runToCompletion(iterator) {
+        let step = iterator.next();
+        while (!step.done) step = iterator.next();
+        return step.value;
+    }
+
+    /**
+     * Generator behind {@link getSkillActionRates}: yields after each action so long runs can be
+     * time-sliced; the rates array is the return value.
+     */
+    function* iterateSkillActionRates(skillName, playerLevel, goal, globalBestProfit, overrides) {
         const normalizedSkill = skillName.toLowerCase();
         const isGathering = GATHERING_SKILLS.includes(normalizedSkill);
         const isProduction = PRODUCTION_SKILLS.includes(normalizedSkill);
@@ -11402,7 +11560,7 @@ self.onmessage = function (e) {
         const calcContext = { equipment, itemDetailMap: gameData.itemDetailMap };
 
         if (normalizedSkill === 'alchemy') {
-            return getAlchemyActionRates(
+            return yield* iterateAlchemyActionRates(
                 playerLevel,
                 goal,
                 equipment,
@@ -11415,11 +11573,11 @@ self.onmessage = function (e) {
         }
 
         const results = [];
-        for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.type !== actionType) continue;
-
+        for (const [hrid, action] of getActionEntries(gameData.actionDetailMap, actionType)) {
             const requiredLevel = action.levelRequirement?.level || 1;
             if (playerLevel < requiredLevel) continue;
+
+            yield;
 
             // Optimize teas per action, not per skill-average — a combo that's best in aggregate can
             // easily be beaten, for one specific action, by a different combo (e.g. gourmet/artisan
@@ -11471,7 +11629,10 @@ self.onmessage = function (e) {
     let globalProfitAnchorCache = { value: null, expiresAt: 0 };
     let globalProfitAnchorRefreshPending = false;
 
-    function computeGlobalProfitAnchor() {
+    // Longest main-thread block of the background anchor search before it yields to the page
+    const ANCHOR_SLICE_MS = 8;
+
+    function* iterateGlobalProfitAnchor() {
         const skills = dataManager.getSkills();
         const allEntries = [];
         for (const skillName of [...GATHERING_SKILLS, ...PRODUCTION_SKILLS]) {
@@ -11483,7 +11644,7 @@ self.onmessage = function (e) {
                     break;
                 }
             }
-            const rates = getSkillActionRates(skillName, playerLevel, 'gold');
+            const rates = yield* iterateSkillActionRates(skillName, playerLevel, 'gold', null, null);
             for (const r of rates) {
                 if (r.profitPerHour > 0) {
                     allEntries.push({ profitPerHour: r.profitPerHour, xpPerHour: r.xpPerHour, name: r.name, hrid: r.hrid });
@@ -11501,6 +11662,31 @@ self.onmessage = function (e) {
     }
 
     /**
+     * Recompute the anchor in the background, in slices short enough not to drop frames.
+     */
+    async function refreshGlobalProfitAnchor() {
+        try {
+            const characterId = dataManager.getCurrentCharacterId?.();
+            const iterator = iterateGlobalProfitAnchor();
+            let step;
+            do {
+                await new Promise((resolve) => setTimeout(resolve, 0));
+                // A mix of two characters' levels and gear would be meaningless; the next call restarts
+                if (dataManager.getCurrentCharacterId?.() !== characterId) return;
+                const sliceEnd = performance.now() + ANCHOR_SLICE_MS;
+                do {
+                    step = iterator.next();
+                } while (!step.done && performance.now() < sliceEnd);
+            } while (!step.done);
+            globalProfitAnchorCache = { value: step.value, expiresAt: Date.now() + GLOBAL_BEST_PROFIT_CACHE_TTL_MS };
+        } catch (error) {
+            console.error('[TeaOptimizer] Global profit anchor refresh failed:', error);
+        } finally {
+            globalProfitAnchorRefreshPending = false;
+        }
+    }
+
+    /**
      * Returns the cached anchor immediately (stale or not) and kicks off a background recompute if
      * the cache is stale, rather than blocking the caller — callers on the action-completion display
      * path can't afford to wait on a ~600ms synchronous search.
@@ -11511,11 +11697,7 @@ self.onmessage = function (e) {
 
         if (!isFresh && !globalProfitAnchorRefreshPending) {
             globalProfitAnchorRefreshPending = true;
-            setTimeout(() => {
-                globalProfitAnchorRefreshPending = false;
-                const result = computeGlobalProfitAnchor();
-                globalProfitAnchorCache = { value: result, expiresAt: Date.now() + GLOBAL_BEST_PROFIT_CACHE_TTL_MS };
-            }, 0);
+            refreshGlobalProfitAnchor();
         }
 
         return globalProfitAnchorCache.value;

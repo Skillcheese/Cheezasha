@@ -1,7 +1,7 @@
 /**
  * Cheezasha Market Library
  * Market, inventory, and economy features
- * Version: 3.24.2
+ * Version: 3.24.3
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -43,10 +43,21 @@
     const _costCache = new Map();
     const _chainTimeCache = new Map();
 
-    marketAPI.on(() => {
+    // Cached values also depend on artisan tea, gear and custom prices, which send no market update
+    const CACHE_MAX_AGE_MS = 2 * 60 * 1000;
+    let _cachesClearedAt = 0;
+
+    function clearCaches() {
         _costCache.clear();
         _chainTimeCache.clear();
-    });
+        _cachesClearedAt = Date.now();
+    }
+
+    function clearStaleCaches() {
+        if (Date.now() - _cachesClearedAt > CACHE_MAX_AGE_MS) clearCaches();
+    }
+
+    marketAPI.on(clearCaches);
 
     /**
      * Calculate optimal enhancement path for an item
@@ -566,6 +577,7 @@
      */
     function getProductionCost(itemHrid, mode = 'ask') {
         const cacheKey = `${itemHrid}|${mode}`;
+        clearStaleCaches();
         if (_costCache.has(cacheKey)) return _costCache.get(cacheKey);
         const result = _computeProductionCost(itemHrid, mode);
         _costCache.set(cacheKey, result);
@@ -652,6 +664,7 @@
      * @returns {number} Total chain time in seconds (base times, no speed bonuses applied)
      */
     function getProductionChainTime(itemHrid) {
+        clearStaleCaches();
         if (_chainTimeCache.has(itemHrid)) return _chainTimeCache.get(itemHrid);
         const result = _computeProductionChainTime(itemHrid);
         _chainTimeCache.set(itemHrid, result);
@@ -1378,23 +1391,40 @@
          * @returns {number} Estimated price (0 if no crafting action found)
          */
         calculateCraftingCostFallback(itemHrid, getCachedPrice) {
-            const actionDetailMap = this.getActionDetailMap();
-            for (const action of Object.values(actionDetailMap)) {
-                if (!action.outputItems) continue;
-                const output = action.outputItems.find((o) => o.itemHrid === itemHrid);
-                if (!output) continue;
-                let totalCost = 0;
-                if (action.upgradeItemHrid) {
-                    const price = getCachedPrice(action.upgradeItemHrid, { context: 'profit', side: 'buy' }) ?? 0;
-                    totalCost += price;
-                }
-                for (const input of action.inputItems || []) {
-                    const price = getCachedPrice(input.itemHrid, { context: 'profit', side: 'buy' }) ?? 0;
-                    totalCost += price * (input.count || 1);
-                }
-                return totalCost / (output.count || 1);
+            const production = this.getProductionIndex().get(itemHrid);
+            if (!production) return 0;
+
+            const { action, output } = production;
+            let totalCost = 0;
+            if (action.upgradeItemHrid) {
+                const price = getCachedPrice(action.upgradeItemHrid, { context: 'profit', side: 'buy' }) ?? 0;
+                totalCost += price;
             }
-            return 0;
+            for (const input of action.inputItems || []) {
+                const price = getCachedPrice(input.itemHrid, { context: 'profit', side: 'buy' }) ?? 0;
+                totalCost += price * (input.count || 1);
+            }
+            return totalCost / (output.count || 1);
+        }
+
+        /**
+         * Get the first action producing each item, so lookups don't scan every action
+         * @returns {Map<string, {actionHrid: string, action: Object, output: Object}>} Keyed by item HRID
+         */
+        getProductionIndex() {
+            const actionDetailMap = this.getActionDetailMap();
+            if (this._productionIndexSource !== actionDetailMap) {
+                this._productionIndex = new Map();
+                for (const [actionHrid, action] of Object.entries(actionDetailMap)) {
+                    for (const output of action.outputItems || []) {
+                        if (!this._productionIndex.has(output.itemHrid)) {
+                            this._productionIndex.set(output.itemHrid, { actionHrid, action, output });
+                        }
+                    }
+                }
+                this._productionIndexSource = actionDetailMap;
+            }
+            return this._productionIndex;
         }
 
         /**
@@ -1403,23 +1433,8 @@
          * @returns {Object|null} Action output data or null
          */
         findProductionAction(itemHrid) {
-            const actionDetailMap = this.getActionDetailMap();
-
-            // Search through all actions for one that produces this item
-            for (const [actionHrid, action] of Object.entries(actionDetailMap)) {
-                if (action.outputItems) {
-                    for (const output of action.outputItems) {
-                        if (output.itemHrid === itemHrid) {
-                            return {
-                                actionHrid,
-                                ...output,
-                            };
-                        }
-                    }
-                }
-            }
-
-            return null;
+            const production = this.getProductionIndex().get(itemHrid);
+            return production ? { actionHrid: production.actionHrid, ...production.output } : null;
         }
 
         /**
@@ -4223,6 +4238,50 @@ self.onmessage = function (e) {
         return variants;
     }
 
+    // Detail map (static game data) → Map of display name → HRID. Keyed on the map's identity, so new
+    // game data gets a new index.
+    const nameIndexes = new WeakMap();
+
+    /**
+     * Get the display name → HRID index of a detail map. The first entry wins for duplicate names.
+     * @param {Object} detailMap - actionDetailMap or itemDetailMap
+     * @returns {Map<string, string>}
+     */
+    function getNameIndex(detailMap) {
+        let index = nameIndexes.get(detailMap);
+        if (!index) {
+            index = new Map();
+            for (const [hrid, detail] of Object.entries(detailMap)) {
+                if (!index.has(detail.name)) {
+                    index.set(detail.name, hrid);
+                }
+            }
+            nameIndexes.set(detailMap, index);
+        }
+        return index;
+    }
+
+    /**
+     * Find an HRID from a display name: exact match first, then ★ ↔ (R) variants for refined items.
+     * @param {Object} detailMap - actionDetailMap or itemDetailMap
+     * @param {string} name - Display name
+     * @returns {string|null}
+     */
+    function findHridByName(detailMap, name) {
+        const index = getNameIndex(detailMap);
+        if (index.has(name)) {
+            return index.get(name);
+        }
+
+        for (const variant of getRefinedNameVariants(name)) {
+            if (index.has(variant)) {
+                return index.get(variant);
+            }
+        }
+
+        return null;
+    }
+
     /**
      * Find an action HRID from its display name.
      * Tries exact match first, then ★ ↔ (R) variants for refined items.
@@ -4235,23 +4294,7 @@ self.onmessage = function (e) {
             return null;
         }
 
-        // Try exact match first
-        for (const [hrid, detail] of Object.entries(gameData.actionDetailMap)) {
-            if (detail.name === actionName) {
-                return hrid;
-            }
-        }
-
-        // Try ★ ↔ (R) variants for refined items
-        for (const variant of getRefinedNameVariants(actionName)) {
-            for (const [hrid, detail] of Object.entries(gameData.actionDetailMap)) {
-                if (detail.name === variant) {
-                    return hrid;
-                }
-            }
-        }
-
-        return null;
+        return findHridByName(gameData.actionDetailMap, actionName);
     }
 
     /**
@@ -7421,6 +7464,7 @@ self.onmessage = function (e) {
             this.storageKey = 'marketListingTimestamps';
             this.orderBooksCacheKey = 'marketOrderBooksCache';
             this.isInitialized = false;
+            this.hasUnsavedChanges = false; // True while the last history save has not succeeded
         }
 
         /**
@@ -7477,13 +7521,8 @@ self.onmessage = function (e) {
          * Load initial listings from dataManager (already received via init_character_data)
          */
         loadInitialListings() {
-            const listings = dataManager.getMarketListings();
-
-            for (const listing of listings) {
-                if (listing.id && listing.createdTimestamp) {
-                    this.recordListing(listing);
-                }
-            }
+            const listings = dataManager.getMarketListings().filter((listing) => listing.id && listing.createdTimestamp);
+            this._commitHistoryChanges(this._upsertListings(listings));
         }
 
         /**
@@ -7543,7 +7582,9 @@ self.onmessage = function (e) {
          */
         async saveHistoricalData() {
             try {
-                await storage.setJSON(this.storageKey, this.knownListings, 'marketListings', true);
+                this.hasUnsavedChanges = true;
+                const saved = await storage.setJSON(this.storageKey, this.knownListings, 'marketListings', true);
+                this.hasUnsavedChanges = !saved;
             } catch (error) {
                 console.error('[EstimatedListingAge] Failed to save historical data:', error);
             }
@@ -7567,33 +7608,32 @@ self.onmessage = function (e) {
             // Handle initial character data
             const initHandler = (data) => {
                 if (data.myMarketListings) {
-                    for (const listing of data.myMarketListings) {
-                        this.recordListing(listing);
-                    }
+                    const recorded = this._upsertListings(data.myMarketListings);
                     // Reconcile: any previously-active listing absent from this snapshot is no longer active
-                    this._reconcileActiveListings(data.myMarketListings);
+                    const reconciled = this._reconcileActiveListings(data.myMarketListings);
+                    this._commitHistoryChanges(recorded || reconciled);
                 }
             };
 
             // Handle listing updates
             const updateHandler = (data) => {
+                let changed = false;
+
                 // Handle newly created listings (user just placed an order)
                 if (data.newMarketListings) {
                     for (const listing of data.newMarketListings) {
                         // New listings should start as 'unknown' (will be marked 'active' by history viewer)
                         listing._cheezashaStatus = 'unknown';
-                        this.recordListing(listing);
                     }
+                    changed = this._upsertListings(data.newMarketListings) || changed;
                 }
 
                 // Update all active listings (if provided)
                 if (data.myMarketListings) {
-                    for (const listing of data.myMarketListings) {
-                        // Active listings - record them but don't set status (let history viewer handle it)
-                        this.recordListing(listing);
-                    }
+                    // Active listings - record them but don't set status (let history viewer handle it)
+                    changed = this._upsertListings(data.myMarketListings) || changed;
                     // Reconcile: any previously-active listing absent from this snapshot is no longer active
-                    this._reconcileActiveListings(data.myMarketListings);
+                    changed = this._reconcileActiveListings(data.myMarketListings) || changed;
                 }
 
                 // Handle endMarketListings (confusing name - contains both new AND ending listings)
@@ -7624,10 +7664,11 @@ self.onmessage = function (e) {
                         } else {
                             listing._cheezashaStatus = 'canceled';
                         }
-
-                        this.recordListing(listing);
                     }
+                    changed = this._upsertListings(data.endMarketListings) || changed;
                 }
+
+                this._commitHistoryChanges(changed);
             };
 
             // Handle order book updates (contains listing IDs for ALL listings)
@@ -7677,6 +7718,8 @@ self.onmessage = function (e) {
 
                     // Update market API with fresh prices from order book
                     if (orderBooks) {
+                        const priceUpdates = [];
+
                         // Handle both array and object format for orderBooks
                         if (Array.isArray(orderBooks)) {
                             // Enhancement level is the ARRAY INDEX
@@ -7688,7 +7731,7 @@ self.onmessage = function (e) {
 
                                 // Only update if we have at least one price
                                 if (topAsk !== null || topBid !== null) {
-                                    marketAPI.updatePrice(itemHrid, enhancementLevel, topAsk, topBid);
+                                    priceUpdates.push({ itemHrid, enhancementLevel, ask: topAsk, bid: topBid });
                                 }
                             });
                         } else {
@@ -7701,10 +7744,12 @@ self.onmessage = function (e) {
                                 const topBid = bids?.length > 0 ? bids[0].price : null;
 
                                 if (topAsk !== null || topBid !== null) {
-                                    marketAPI.updatePrice(itemHrid, enhancementLevel, topAsk, topBid);
+                                    priceUpdates.push({ itemHrid, enhancementLevel, ask: topAsk, bid: topBid });
                                 }
                             }
                         }
+
+                        marketAPI.updatePrices(priceUpdates);
                     }
 
                     // Save to storage (debounced)
@@ -7752,6 +7797,7 @@ self.onmessage = function (e) {
          * Any entry with status 'active' or 'unknown' that is absent from the snapshot
          * is downgraded to 'unknown' — it's no longer active but we don't know why.
          * @param {Array} activeListings - Current active listings from the game snapshot
+         * @returns {boolean} True if any status changed (the caller saves)
          */
         _reconcileActiveListings(activeListings) {
             const activeIds = new Set(activeListings.map((l) => l.id));
@@ -7762,24 +7808,64 @@ self.onmessage = function (e) {
                     changed = true;
                 }
             }
-            if (changed) {
+            return changed;
+        }
+
+        /**
+         * Save the history once after a batch of in-memory changes.
+         * Also retries when an earlier save failed.
+         * @param {boolean} changed - Whether the batch changed anything
+         */
+        _commitHistoryChanges(changed) {
+            if (changed || this.hasUnsavedChanges) {
                 this.saveHistoricalData();
             }
         }
 
         /**
-         * Record a listing with its full data
-         * @param {Object} listing - Full listing object from WebSocket
+         * Record listings in memory with their full data, keeping knownListings sorted by ID
+         * @param {Array} listings - Full listing objects from WebSocket
+         * @returns {boolean} True if anything was added or changed (the caller saves)
          */
-        recordListing(listing) {
+        _upsertListings(listings) {
+            if (listings.length === 0) {
+                return false;
+            }
+
+            const indexById = new Map();
+            this.knownListings.forEach((entry, index) => {
+                if (!indexById.has(entry.id)) indexById.set(entry.id, index);
+            });
+
+            const previousCount = this.knownListings.length;
+            let changed = false;
+            for (const listing of listings) {
+                changed = this._upsertListing(listing, indexById) || changed;
+            }
+
+            if (this.knownListings.length > previousCount) {
+                this.knownListings.sort((a, b) => a.id - b.id);
+            }
+
+            return changed;
+        }
+
+        /**
+         * Add or update a single listing in memory (no sorting, no saving)
+         * @param {Object} listing - Full listing object from WebSocket
+         * @param {Map<number, number>} indexById - Listing ID to knownListings index, updated on insert
+         * @returns {boolean} True if the entry was added or changed
+         */
+        _upsertListing(listing, indexById) {
             if (!listing.createdTimestamp) {
-                return;
+                return false;
             }
 
             const timestamp = new Date(listing.createdTimestamp).getTime();
 
             // Check if we already have this listing
-            const existingIndex = this.knownListings.findIndex((entry) => entry.id === listing.id);
+            const existingIndex = indexById.get(listing.id);
+            const existing = existingIndex === undefined ? null : this.knownListings[existingIndex];
 
             // Determine status (NEVER use listing.status from game data - it's an HRID like "/market_listing_status/active")
             // Priority: new status update from WebSocket > existing status > default unknown
@@ -7788,9 +7874,9 @@ self.onmessage = function (e) {
                 // Use explicitly set status from updateHandler (canceled/filled detection)
                 // This takes priority over existing status (allows status updates)
                 status = listing._cheezashaStatus;
-            } else if (existingIndex !== -1 && this.knownListings[existingIndex].status) {
+            } else if (existing?.status) {
                 // Preserve existing tracked status if no new update
-                status = this.knownListings[existingIndex].status;
+                status = existing.status;
             } else {
                 // Default to unknown for new listings
                 status = 'unknown';
@@ -7810,19 +7896,20 @@ self.onmessage = function (e) {
                 status: status,
             };
 
-            if (existingIndex !== -1) {
-                // Update existing entry (in case it had incomplete data)
-                this.knownListings[existingIndex] = entry;
-            } else {
+            if (!existing) {
                 // Add new entry
+                indexById.set(listing.id, this.knownListings.length);
                 this.knownListings.push(entry);
+                return true;
             }
 
-            // Re-sort by ID
-            this.knownListings.sort((a, b) => a.id - b.id);
+            if (Object.keys(entry).every((key) => Object.is(entry[key], existing[key]))) {
+                return false;
+            }
 
-            // Save to storage (debounced)
-            this.saveHistoricalData();
+            // Update existing entry (in case it had incomplete data)
+            this.knownListings[existingIndex] = entry;
+            return true;
         }
 
         /**
@@ -10228,6 +10315,61 @@ self.onmessage = function (e) {
     const marketOrderTotals = new MarketOrderTotals();
 
     /**
+     * Coalesced Runner
+     * Runs a callback once after a burst of triggers (e.g. page-wide mutation batches).
+     * Uses timers rather than requestAnimationFrame, which stops firing in hidden tabs.
+     */
+
+
+    /**
+     * Create a coalesced version of a callback
+     * @param {Function} callback - Work to run after triggers settle
+     * @param {number} delay - Quiet time to wait for, in ms
+     * @param {number} maxWait - Longest a pending run can be pushed back by new triggers, in ms
+     * @returns {{schedule: Function, cancel: Function}} schedule() requests a run, cancel() drops a pending one
+     */
+    function createCoalescedRunner(callback, delay = 100, maxWait = 250) {
+        let timer = null;
+        let firstTriggerAt = 0;
+
+        const run = () => {
+            timer = null;
+            callback();
+        };
+
+        return {
+            schedule: () => {
+                const now = Date.now();
+                if (timer === null) {
+                    firstTriggerAt = now;
+                } else {
+                    clearTimeout(timer);
+                }
+                const remaining = Math.max(0, firstTriggerAt + maxWait - now);
+                timer = setTimeout(run, Math.min(delay, remaining));
+            },
+            cancel: () => {
+                clearTimeout(timer);
+                timer = null;
+            },
+        };
+    }
+
+    /**
+     * Watch document.body for added/removed elements and run a callback once per burst of changes
+     * @param {Function} callback - Work to run after changes settle
+     * @returns {Function} Unwatch function (also drops a pending run)
+     */
+    function watchBodyCoalesced(callback) {
+        const runner = createCoalescedRunner(callback);
+        const unwatch = domObserverHelpers_js.createMutationWatcher(document.body, runner.schedule, { childList: true, subtree: true });
+        return () => {
+            unwatch();
+            runner.cancel();
+        };
+    }
+
+    /**
      * Market History Viewer Module
      *
      * Displays a comprehensive table of all market listings with:
@@ -10422,38 +10564,34 @@ self.onmessage = function (e) {
 
             // Watch for marketplace tabs container to appear
             if (!this.tabCleanupObserver) {
-                this.tabCleanupObserver = domObserverHelpers_js.createMutationWatcher(
-                    document.body,
-                    () => {
-                        // Check if marketplace is still active
-                        const tabsContainer = document.querySelector('.MuiTabs-flexContainer[role="tablist"]');
-                        if (!tabsContainer) {
-                            // Marketplace closed, clean up tab
-                            if (this.marketplaceTab && !document.body.contains(this.marketplaceTab)) {
-                                this.marketplaceTab = null;
-                            }
-                            return;
+                this.tabCleanupObserver = watchBodyCoalesced(() => {
+                    // Check if marketplace is still active
+                    const tabsContainer = document.querySelector('.MuiTabs-flexContainer[role="tablist"]');
+                    if (!tabsContainer) {
+                        // Marketplace closed, clean up tab
+                        if (this.marketplaceTab && !document.body.contains(this.marketplaceTab)) {
+                            this.marketplaceTab = null;
                         }
+                        return;
+                    }
 
-                        // Check if this is still the marketplace (Market Listings tab exists)
-                        const hasMarketListingsTab = Array.from(tabsContainer.children).some((btn) =>
-                            btn.textContent.includes('Market Listings')
-                        );
+                    // Check if this is still the marketplace (Market Listings tab exists)
+                    const hasMarketListingsTab = Array.from(tabsContainer.children).some((btn) =>
+                        btn.textContent.includes('Market Listings')
+                    );
 
-                        if (!hasMarketListingsTab) {
-                            // No longer on marketplace, clean up
-                            if (this.marketplaceTab && document.body.contains(this.marketplaceTab)) {
-                                this.marketplaceTab.remove();
-                                this.marketplaceTab = null;
-                            }
-                            return;
+                    if (!hasMarketListingsTab) {
+                        // No longer on marketplace, clean up
+                        if (this.marketplaceTab && document.body.contains(this.marketplaceTab)) {
+                            this.marketplaceTab.remove();
+                            this.marketplaceTab = null;
                         }
+                        return;
+                    }
 
-                        // Try to ensure tab exists
-                        ensureTabExists();
-                    },
-                    { childList: true, subtree: true }
-                );
+                    // Try to ensure tab exists
+                    ensureTabExists();
+                });
             }
 
             // Initial attempt
@@ -13101,6 +13239,16 @@ self.onmessage = function (e) {
 
             this.timerRegistry.clearAll();
 
+            // Stop watching for the marketplace tab bar and remove our tab
+            if (this.tabCleanupObserver) {
+                this.tabCleanupObserver();
+                this.tabCleanupObserver = null;
+            }
+            if (this.marketplaceTab) {
+                this.marketplaceTab.remove();
+                this.marketplaceTab = null;
+            }
+
             // Remove modal and all its event listeners
             if (this.modal) {
                 this.modal.remove();
@@ -13362,10 +13510,7 @@ self.onmessage = function (e) {
             };
 
             if (!this.watcher) {
-                this.watcher = domObserverHelpers_js.createMutationWatcher(document.body, ensureButton, {
-                    childList: true,
-                    subtree: true,
-                });
+                this.watcher = watchBodyCoalesced(ensureButton);
             }
 
             ensureButton();
@@ -16724,18 +16869,52 @@ self.onmessage = function (e) {
      */
 
 
-    const HISTORY_KEY = 'flipPriceHistory';
+    const STORE_NAME$1 = 'flippingHistory';
+    const LEGACY_HISTORY_KEY = 'flipPriceHistory'; // Old format: the whole history in one record
+    const SNAPSHOT_PREFIX = 'snap:'; // One record per snapshot: "snap:<time>" -> { t, prices: { "itemHrid:enh": [ask, bid] } }
+    const THINNED_BEFORE_KEY = 'thinnedBefore'; // Snapshots older than this only hold samples still within the per-item limit
     const POLL_INTERVAL_MS$1 = 2 * 60 * 1000; // How often we ask marketAPI to check for fresh data; actual snapshots only
     // happen when marketAPI's own cache expires and a real fetch occurs, so this just shortens the delay between a
     // server-side update landing and us picking it up (fetch() is a no-op while the cache is still valid).
     const MAX_SAMPLES_PER_ITEM = 300; // ~3 days of samples at a 15-min effective sampling cadence
     const RETENTION_MS = 14 * 24 * 60 * 60 * 1000; // Drop samples older than 14 days
+    const THIN_SLACK = 50; // Extra full snapshots to let build up before thinning again (~12 hours)
+    const READ_BATCH_SIZE = 4;
+    const SLICE_MS = 8; // Longest uninterrupted work while converting the old format
+
+    /**
+     * @typedef {{t: number, prices: Object<string, [number|null, number|null]>}} Snapshot
+     */
+
+    /**
+     * Get the storage key for a snapshot
+     * @param {number} time - Snapshot time in ms
+     * @returns {string}
+     */
+    function snapshotKey(time) {
+        return `${SNAPSHOT_PREFIX}${time}`;
+    }
+
+    /**
+     * Get the snapshot times found in a list of storage keys
+     * @param {string[]} keys - Keys of the flippingHistory store
+     * @returns {number[]} Times in ms, newest first
+     */
+    function getSnapshotTimes(keys) {
+        return keys
+            .filter((key) => String(key).startsWith(SNAPSHOT_PREFIX))
+            .map((key) => Number(key.slice(SNAPSHOT_PREFIX.length)))
+            .sort((a, b) => b - a);
+    }
 
     class FlipSampler {
         constructor() {
             this.isInitialized = false;
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
-            this.history = {}; // { "itemHrid:enh": [{ t, a, b }, ...] }
+            this.history = null; // { "itemHrid:enh": [{ t, a, b }, ...] }, only loaded while the flip UI is open
+            this.historyWanted = false;
+            this.unsavedSnapshots = []; // Snapshots whose storage write has not succeeded yet
+            this.storageQueue = Promise.resolve(); // Storage work runs one task at a time
             this.lastSampledFetchTimestamp = null;
             this._marketListener = null;
         }
@@ -16746,7 +16925,8 @@ self.onmessage = function (e) {
 
             this.isInitialized = true;
 
-            this.history = (await storage.getJSON(HISTORY_KEY, 'flippingHistory', null)) || {};
+            // Runs in the background; snapshots and history loads queue up behind it
+            this._enqueue(() => this._migrateLegacyHistory());
 
             this._marketListener = () => this._maybeSnapshot();
             marketAPI.on(this._marketListener);
@@ -16764,6 +16944,29 @@ self.onmessage = function (e) {
         }
 
         /**
+         * Run a storage task after all earlier ones, so snapshots, migration and loads never interleave
+         * @param {Function} task - Async task
+         * @returns {Promise<*>} The task's result, or undefined if it failed
+         */
+        async _enqueue(task) {
+            const previous = this.storageQueue;
+            let release;
+            this.storageQueue = new Promise((resolve) => {
+                release = resolve;
+            });
+
+            await previous;
+            try {
+                return await task();
+            } catch (error) {
+                console.error('[FlipSampler] Storage task failed:', error);
+                return undefined;
+            } finally {
+                release();
+            }
+        }
+
+        /**
          * Take a full-catalog snapshot only when marketAPI has genuinely fetched new data,
          * to avoid re-sampling identical data on every order-book patch notification.
          */
@@ -16773,12 +16976,15 @@ self.onmessage = function (e) {
             this._snapshotAllItems();
         }
 
-        _snapshotAllItems() {
+        /**
+         * Record the current price of every item
+         * @returns {Promise<void>} Resolves once the snapshot is stored
+         */
+        async _snapshotAllItems() {
             const marketData = marketAPI.marketData;
             if (!marketData) return;
 
-            const now = Date.now();
-            let changed = false;
+            const snapshot = { t: Date.now(), prices: {} };
 
             for (const [itemHrid, byEnh] of Object.entries(marketData)) {
                 if (!byEnh || typeof byEnh !== 'object') continue;
@@ -16788,62 +16994,270 @@ self.onmessage = function (e) {
                     const bid = typeof price?.b === 'number' && price.b >= 0 ? price.b : null;
                     if (ask === null && bid === null) continue;
 
-                    const key = `${itemHrid}:${enh}`;
-                    const series = this.history[key] || (this.history[key] = []);
-
                     // Always record a sample per real fetch, even if the price is unchanged from
                     // last time — the rolling average needs enough independent observations to be
                     // trustworthy, and skipping unchanged prices meant stable-priced items could
                     // never accumulate past 1 sample no matter how long the sampler ran.
-                    series.push({ t: now, a: ask, b: bid });
-                    changed = true;
-
-                    if (series.length > MAX_SAMPLES_PER_ITEM) {
-                        series.splice(0, series.length - MAX_SAMPLES_PER_ITEM);
-                    }
+                    snapshot.prices[`${itemHrid}:${enh}`] = [ask, bid];
                 }
             }
 
-            if (changed) {
-                this._pruneOldSamples(now);
-                this._persist();
-            }
-        }
+            if (Object.keys(snapshot.prices).length === 0) return;
 
-        _pruneOldSamples(now) {
-            const cutoff = now - RETENTION_MS;
-            for (const key of Object.keys(this.history)) {
-                const series = this.history[key];
-                const firstFresh = series.findIndex((sample) => sample.t >= cutoff);
-                if (firstFresh > 0) {
-                    series.splice(0, firstFresh);
+            await this._enqueue(async () => {
+                this.unsavedSnapshots.push(snapshot);
+                if (this.history) {
+                    this._appendToHistory(snapshot);
                 }
-                if (series.length === 0) {
-                    delete this.history[key];
-                }
-            }
-        }
-
-        _persist() {
-            storage.setJSON(HISTORY_KEY, this.history, 'flippingHistory', false);
+                await this._writeUnsavedSnapshots();
+                await this._pruneStorage();
+            });
         }
 
         /**
-         * Get the stored price sample history for an item.
+         * Write snapshots that are not in storage yet, keeping any that fail for the next attempt
+         */
+        async _writeUnsavedSnapshots() {
+            const failed = [];
+            for (const snapshot of this.unsavedSnapshots) {
+                const saved = await storage.set(snapshotKey(snapshot.t), snapshot, STORE_NAME$1, true);
+                if (!saved) failed.push(snapshot);
+            }
+            this.unsavedSnapshots = failed.slice(-20);
+        }
+
+        /**
+         * Add a new snapshot to the loaded history, applying the sample limit and retention
+         * @param {Snapshot} snapshot
+         */
+        _appendToHistory(snapshot) {
+            for (const [key, [a, b]] of Object.entries(snapshot.prices)) {
+                const series = this.history[key] || (this.history[key] = []);
+                series.push({ t: snapshot.t, a, b });
+            }
+
+            const cutoff = snapshot.t - RETENTION_MS;
+            for (const [key, series] of Object.entries(this.history)) {
+                const firstFresh = series.findIndex((sample) => sample.t >= cutoff);
+                if (firstFresh === -1) {
+                    delete this.history[key];
+                    continue;
+                }
+                const excess = Math.max(firstFresh, series.length - MAX_SAMPLES_PER_ITEM);
+                if (excess > 0) series.splice(0, excess);
+            }
+        }
+
+        /**
+         * Delete expired snapshots and, once enough new ones have built up, thin the old ones
+         */
+        async _pruneStorage() {
+            const cutoff = Date.now() - RETENTION_MS;
+            const times = [];
+            for (const time of getSnapshotTimes(await storage.getAllKeys(STORE_NAME$1))) {
+                if (time >= cutoff) {
+                    times.push(time);
+                } else {
+                    await storage.delete(snapshotKey(time), STORE_NAME$1);
+                }
+            }
+
+            const thinnedBefore = await storage.get(THINNED_BEFORE_KEY, STORE_NAME$1, 0);
+            const fullCount = times.filter((time) => time >= thinnedBefore).length;
+            if (fullCount > MAX_SAMPLES_PER_ITEM + THIN_SLACK) {
+                await this._thinOldSnapshots(times);
+            }
+        }
+
+        /**
+         * Drop samples beyond the per-item limit. Most items are in every snapshot, so this empties
+         * most of what is older than the newest 300 snapshots; rarely listed items keep their samples.
+         * @param {number[]} times - Snapshot times, newest first
+         */
+        async _thinOldSnapshots(times) {
+            const counts = new Map();
+
+            for (let i = 0; i < times.length; i++) {
+                const key = snapshotKey(times[i]);
+                const snapshot = await storage.get(key, STORE_NAME$1, null);
+                if (!snapshot) continue;
+
+                const entries = Object.entries(snapshot.prices);
+                const kept = entries.filter(([itemKey]) => (counts.get(itemKey) || 0) < MAX_SAMPLES_PER_ITEM);
+                for (const [itemKey] of kept) {
+                    counts.set(itemKey, (counts.get(itemKey) || 0) + 1);
+                }
+
+                if (kept.length === 0) {
+                    await storage.delete(key, STORE_NAME$1);
+                } else if (kept.length < entries.length) {
+                    await storage.set(key, { t: snapshot.t, prices: Object.fromEntries(kept) }, STORE_NAME$1, true);
+                }
+            }
+
+            await storage.set(THINNED_BEFORE_KEY, times[MAX_SAMPLES_PER_ITEM - 1], STORE_NAME$1, true);
+        }
+
+        /**
+         * Read the old single-record history, regrouped into snapshots
+         * @returns {Promise<Snapshot[]|null>} Snapshots, or null if there is no old history
+         */
+        async _readLegacySnapshots() {
+            const keys = await storage.getAllKeys(STORE_NAME$1);
+            if (!keys.includes(LEGACY_HISTORY_KEY)) return null;
+
+            const legacy = await storage.getJSON(LEGACY_HISTORY_KEY, STORE_NAME$1, null);
+            if (!legacy) return null;
+
+            const cutoff = Date.now() - RETENTION_MS;
+            const byTime = new Map();
+            let sliceStart = Date.now();
+
+            for (const [key, series] of Object.entries(legacy)) {
+                for (const sample of series || []) {
+                    if (!(sample?.t >= cutoff)) continue;
+                    if (!byTime.has(sample.t)) {
+                        byTime.set(sample.t, { t: sample.t, prices: {} });
+                    }
+                    byTime.get(sample.t).prices[key] = [sample.a ?? null, sample.b ?? null];
+                }
+
+                // Let the page breathe: this is up to 300 samples for each of thousands of items
+                if (Date.now() - sliceStart >= SLICE_MS) {
+                    await new Promise((resolve) => setTimeout(resolve, 0));
+                    sliceStart = Date.now();
+                }
+            }
+
+            return [...byTime.values()];
+        }
+
+        /**
+         * Convert the old single-record history into snapshot records (runs once).
+         * The old record is only deleted after every snapshot is confirmed to be in storage. If
+         * anything fails or the page closes midway, the next start simply writes the same keys again.
+         */
+        async _migrateLegacyHistory() {
+            const snapshots = await this._readLegacySnapshots();
+            if (!snapshots) return;
+
+            for (const snapshot of snapshots) {
+                const saved = await storage.set(snapshotKey(snapshot.t), snapshot, STORE_NAME$1, true);
+                if (!saved) {
+                    console.warn('[FlipSampler] Could not convert price history, will retry on next load');
+                    return;
+                }
+            }
+
+            // set() resolves before its transaction commits, so check what actually got stored
+            const storedKeys = new Set(await storage.getAllKeys(STORE_NAME$1));
+            if (!snapshots.every((snapshot) => storedKeys.has(snapshotKey(snapshot.t)))) {
+                console.warn('[FlipSampler] Could not verify converted price history, will retry on next load');
+                return;
+            }
+
+            await storage.delete(LEGACY_HISTORY_KEY, STORE_NAME$1);
+        }
+
+        /**
+         * Load the full price history into memory. Needed before getHistory()/getAllHistory().
+         * @returns {Promise<void>}
+         */
+        async loadHistory() {
+            this.historyWanted = true;
+            await this._enqueue(async () => {
+                if (this.history || !this.historyWanted) return;
+
+                const history = await this._assembleHistory();
+                if (this.historyWanted) {
+                    this.history = history;
+                }
+            });
+
+            // Show "no data" rather than loading forever if reading failed
+            if (this.historyWanted && !this.history) {
+                this.history = {};
+            }
+        }
+
+        /**
+         * Free the loaded history; loadHistory() brings it back from storage
+         */
+        releaseHistory() {
+            this.historyWanted = false;
+            this.history = null;
+        }
+
+        /**
+         * Check if the price history is in memory
+         * @returns {boolean}
+         */
+        isHistoryLoaded() {
+            return this.history !== null;
+        }
+
+        /**
+         * Build the per-item history from the stored snapshots
+         * @returns {Promise<Object>} { "itemHrid:enh": [{ t, a, b }, ...] } sorted oldest first
+         */
+        async _assembleHistory() {
+            const cutoff = Date.now() - RETENTION_MS;
+            const history = {};
+
+            const addSnapshot = (snapshot) => {
+                for (const [key, [a, b]] of Object.entries(snapshot.prices)) {
+                    const series = history[key] || (history[key] = []);
+                    if (series.length < MAX_SAMPLES_PER_ITEM) {
+                        series.push({ t: snapshot.t, a, b });
+                    }
+                }
+            };
+
+            // Snapshots that are not (all) in storage: failed writes, or an old history that failed to convert
+            const inMemory = new Map();
+            for (const snapshot of [...((await this._readLegacySnapshots()) || []), ...this.unsavedSnapshots]) {
+                inMemory.set(snapshot.t, snapshot);
+            }
+
+            const storedTimes = getSnapshotTimes(await storage.getAllKeys(STORE_NAME$1));
+            const times = [...new Set([...storedTimes, ...inMemory.keys()])]
+                .filter((time) => time >= cutoff)
+                .sort((a, b) => b - a);
+
+            // Newest first, so the per-item limit keeps the most recent samples
+            for (let i = 0; i < times.length; i += READ_BATCH_SIZE) {
+                const batch = await Promise.all(
+                    times
+                        .slice(i, i + READ_BATCH_SIZE)
+                        .map((time) => inMemory.get(time) || storage.get(snapshotKey(time), STORE_NAME$1, null))
+                );
+                for (const snapshot of batch) {
+                    if (snapshot) addSnapshot(snapshot);
+                }
+            }
+
+            for (const series of Object.values(history)) {
+                series.reverse();
+            }
+            return history;
+        }
+
+        /**
+         * Get the stored price sample history for an item (empty until loadHistory() has finished).
          * @param {string} itemHrid
          * @param {number} [enhancementLevel=0]
          * @returns {Array<{t: number, a: number|null, b: number|null}>}
          */
         getHistory(itemHrid, enhancementLevel = 0) {
-            return this.history[`${itemHrid}:${enhancementLevel}`] || [];
+            return this.history?.[`${itemHrid}:${enhancementLevel}`] || [];
         }
 
         /**
-         * Get the full history map (all tracked item:enh keys).
+         * Get the full history map (all tracked item:enh keys, empty until loadHistory() has finished).
          * @returns {Object}
          */
         getAllHistory() {
-            return this.history;
+            return this.history || {};
         }
 
         disable() {
@@ -16852,6 +17266,7 @@ self.onmessage = function (e) {
                 this._marketListener = null;
             }
             this.timerRegistry.clearAll();
+            this.releaseHistory();
             this.isInitialized = false;
         }
     }
@@ -17219,33 +17634,29 @@ self.onmessage = function (e) {
             };
 
             if (!this.tabCleanupObserver) {
-                this.tabCleanupObserver = domObserverHelpers_js.createMutationWatcher(
-                    document.body,
-                    () => {
-                        const tabsContainer = document.querySelector('.MuiTabs-flexContainer[role="tablist"]');
-                        if (!tabsContainer) {
-                            if (this.marketplaceTab && !document.body.contains(this.marketplaceTab)) {
-                                this.marketplaceTab = null;
-                            }
-                            return;
+                this.tabCleanupObserver = watchBodyCoalesced(() => {
+                    const tabsContainer = document.querySelector('.MuiTabs-flexContainer[role="tablist"]');
+                    if (!tabsContainer) {
+                        if (this.marketplaceTab && !document.body.contains(this.marketplaceTab)) {
+                            this.marketplaceTab = null;
                         }
+                        return;
+                    }
 
-                        const hasMarketListingsTab = Array.from(tabsContainer.children).some((btn) =>
-                            btn.textContent.includes('Market Listings')
-                        );
+                    const hasMarketListingsTab = Array.from(tabsContainer.children).some((btn) =>
+                        btn.textContent.includes('Market Listings')
+                    );
 
-                        if (!hasMarketListingsTab) {
-                            if (this.marketplaceTab && document.body.contains(this.marketplaceTab)) {
-                                this.marketplaceTab.remove();
-                                this.marketplaceTab = null;
-                            }
-                            return;
+                    if (!hasMarketListingsTab) {
+                        if (this.marketplaceTab && document.body.contains(this.marketplaceTab)) {
+                            this.marketplaceTab.remove();
+                            this.marketplaceTab = null;
                         }
+                        return;
+                    }
 
-                        ensureTabExists();
-                    },
-                    { childList: true, subtree: true }
-                );
+                    ensureTabExists();
+                });
             }
 
             ensureTabExists();
@@ -17259,10 +17670,28 @@ self.onmessage = function (e) {
             this._updateTabButtons();
             this._updatePanelVisibility();
             this._updateOpportunitySubTabUI();
+            this._renderActiveTab();
+            this._loadHistory();
+        }
+
+        _renderActiveTab() {
             if (this.activeTab === 'charts') {
                 this.renderChartsTab();
             } else {
                 this.renderTable();
+            }
+        }
+
+        /**
+         * Load the price history, which is only kept in memory while the modal is open,
+         * then fill in the parts that were showing a loading message.
+         */
+        async _loadHistory() {
+            if (flipSampler.isHistoryLoaded()) return;
+
+            await flipSampler.loadHistory();
+            if (flipSampler.isHistoryLoaded() && this.modal && this.modal.style.display !== 'none') {
+                this._renderActiveTab();
             }
         }
 
@@ -17304,6 +17733,7 @@ self.onmessage = function (e) {
 
         closeModal() {
             if (this.modal) this.modal.style.display = 'none';
+            flipSampler.releaseHistory();
         }
 
         createModal() {
@@ -17645,7 +18075,9 @@ self.onmessage = function (e) {
                 ),
                 sortColumnKey: 'outlierSortColumn',
                 sortDirectionKey: 'outlierSortDirection',
-                emptyText: 'No outliers yet — the sampler needs a few marketplace.json polls before deviations show up.',
+                emptyText: flipSampler.isHistoryLoaded()
+                    ? 'No outliers yet — the sampler needs a few marketplace.json polls before deviations show up.'
+                    : 'Loading price history…',
             });
         }
 
@@ -17955,6 +18387,12 @@ self.onmessage = function (e) {
             this.chartTitleEl.textContent =
                 (itemDetails?.name || itemHrid) + (enhancementLevel ? ` +${enhancementLevel}` : '');
 
+            if (!flipSampler.isHistoryLoaded()) {
+                this.chartContainerEl.innerHTML =
+                    '<div style="color:#888; font-size:13px; padding:20px;">Loading price history…</div>';
+                return;
+            }
+
             const priceSamples = flipSampler
                 .getHistory(itemHrid, enhancementLevel)
                 .filter((s) => typeof s.a === 'number' || typeof s.b === 'number')
@@ -18199,6 +18637,7 @@ self.onmessage = function (e) {
                 this.modal.remove();
                 this.modal = null;
             }
+            flipSampler.releaseHistory();
             if (this._escHandler) {
                 document.removeEventListener('keydown', this._escHandler);
                 this._escHandler = null;
@@ -18728,6 +19167,61 @@ self.onmessage = function (e) {
     const networthCache = new NetworthCache();
 
     /**
+     * Action Output Maps
+     * Lazy "which action produces this item" lookups, so callers don't scan the whole
+     * actionDetailMap per item. Maps are rebuilt when the actionDetailMap object changes.
+     */
+
+    const primaryOutputMaps = new WeakMap(); // actionDetailMap -> Map<itemHrid, action>
+    const anyOutputMaps = new WeakMap(); // actionDetailMap -> Map<itemHrid, {action, outputCount}>
+
+    /**
+     * Get actions keyed by their first output item (outputItems[0]). The first matching action wins.
+     * @param {Object} actionDetailMap - Action detail map from game data
+     * @returns {Map<string, Object>} Map of item HRID to action
+     */
+    function getPrimaryOutputActions(actionDetailMap) {
+        if (!actionDetailMap) return new Map();
+
+        let map = primaryOutputMaps.get(actionDetailMap);
+        if (!map) {
+            map = new Map();
+            for (const action of Object.values(actionDetailMap)) {
+                const itemHrid = action.outputItems?.[0]?.itemHrid;
+                if (itemHrid && !map.has(itemHrid)) {
+                    map.set(itemHrid, action);
+                }
+            }
+            primaryOutputMaps.set(actionDetailMap, map);
+        }
+        return map;
+    }
+
+    /**
+     * Get actions keyed by any of their output items, with that output's count.
+     * The first matching action (and output within it) wins.
+     * @param {Object} actionDetailMap - Action detail map from game data
+     * @returns {Map<string, {action: Object, outputCount: number}>} Map of item HRID to action and output count
+     */
+    function getAnyOutputActions(actionDetailMap) {
+        if (!actionDetailMap) return new Map();
+
+        let map = anyOutputMaps.get(actionDetailMap);
+        if (!map) {
+            map = new Map();
+            for (const action of Object.values(actionDetailMap)) {
+                for (const output of action.outputItems || []) {
+                    if (!map.has(output.itemHrid)) {
+                        map.set(output.itemHrid, { action, outputCount: output.count || 1 });
+                    }
+                }
+            }
+            anyOutputMaps.set(actionDetailMap, map);
+        }
+        return map;
+    }
+
+    /**
      * Networth Item Valuation Worker Manager
      * Manages parallel item valuation calculations including enhancement paths
      */
@@ -18735,6 +19229,13 @@ self.onmessage = function (e) {
 
     // Worker pool instance
     let workerPool = null;
+
+    // Last computed per-unit value for each "itemHrid:level", with the inputs it was computed from
+    const unitValueCache = new Map(); // "itemHrid:level" -> { inputs: string, value: number }
+
+    // Items whose prices/recipes the worker reads when valuing an item (static per game data)
+    let valuationDependencies = new Map(); // itemHrid -> { producedHrids: string[], priceHrids: string[] }
+    let dependencyGameData = { itemDetailMap: null, actionDetailMap: null };
 
     // Worker script as inline string
     const WORKER_SCRIPT = `
@@ -19214,43 +19715,193 @@ self.onmessage = function (e) {
     }
 
     /**
-     * Calculate values for multiple items in parallel
+     * Get every item the worker looks up when valuing an item. Must cover all priceMap and
+     * actionDetailMap reads in WORKER_SCRIPT, because it decides both what is sent to the
+     * workers and when a cached value is still valid.
+     * @param {string} itemHrid - Item HRID
+     * @param {Object} gameData - Game data with itemDetailMap and actionDetailMap
+     * @returns {{producedHrids: string[], priceHrids: string[]}} Items whose recipe is read, and items whose price is read
+     */
+    function getValuationDependencies(itemHrid, gameData) {
+        const cached = valuationDependencies.get(itemHrid);
+        if (cached) {
+            return cached;
+        }
+
+        const itemDetails = gameData.itemDetailMap[itemHrid];
+        const actions = getPrimaryOutputActions(gameData.actionDetailMap);
+
+        // Follow recipes down: a missing price falls back to the production cost, recursively
+        const produced = new Set();
+        const pending = [
+            itemHrid,
+            '/items/mirror_of_protection',
+            '/items/philosophers_mirror',
+            ...(itemDetails?.protectionItemHrids || []),
+        ];
+        while (pending.length > 0) {
+            const hrid = pending.pop();
+            if (produced.has(hrid)) continue;
+            produced.add(hrid);
+
+            const action = actions.get(hrid);
+            if (!action) continue;
+            for (const input of action.inputItems || []) {
+                pending.push(input.itemHrid);
+            }
+            if (action.upgradeItemHrid) {
+                pending.push(action.upgradeItemHrid);
+            }
+        }
+
+        // Enhancement materials only use their market price
+        const priced = new Set(produced);
+        for (const material of itemDetails?.enhancementCosts || []) {
+            priced.add(material.itemHrid);
+        }
+
+        const dependencies = { producedHrids: [...produced], priceHrids: [...priced] };
+        valuationDependencies.set(itemHrid, dependencies);
+        return dependencies;
+    }
+
+    /**
+     * Get the priceMap keys the worker reads when valuing an item
+     * @param {string} itemHrid - Item HRID
+     * @param {number} enhancementLevel - Enhancement level
+     * @param {Object} gameData - Game data
+     * @returns {string[]} priceMap keys
+     */
+    function getPriceKeys(itemHrid, enhancementLevel, gameData) {
+        const keys = [`${itemHrid}:${enhancementLevel}`];
+        for (const hrid of getValuationDependencies(itemHrid, gameData).priceHrids) {
+            keys.push(`${hrid}:0`, `${hrid}:0_ask`, `${hrid}:0_bid`);
+        }
+        return keys;
+    }
+
+    /**
+     * Calculate values for multiple items in parallel.
+     * Only items whose inputs changed since their last valuation are sent to the workers.
      * @param {Array} items - Array of item objects
      * @param {Object} priceMap - Price map for all items
-     * @param {Object} config - Configuration options
+     * @param {Object} configOptions - Configuration options
      * @param {Object} gameData - Game data with item details
      * @returns {Promise<Array>} Array of values in same order as input
      */
     async function calculateItemValueBatch(items, priceMap, configOptions, gameData) {
+        if (
+            dependencyGameData.itemDetailMap !== gameData.itemDetailMap ||
+            dependencyGameData.actionDetailMap !== gameData.actionDetailMap
+        ) {
+            dependencyGameData = { itemDetailMap: gameData.itemDetailMap, actionDetailMap: gameData.actionDetailMap };
+            valuationDependencies = new Map();
+            unitValueCache.clear();
+        }
+
+        // The only enhancement parameters the worker reads
+        const { enhancingLevel, toolBonus, blessedTea, guzzlingBonus } = configOptions.enhancementParams;
+        const enhancementParams = { enhancingLevel, toolBonus, blessedTea, guzzlingBonus };
+        const { useHighEnhancementCost, minLevel } = configOptions;
+        const optionsKey = JSON.stringify([enhancementParams, useHighEnhancementCost, minLevel]);
+
+        const unitValues = new Map(); // "itemHrid:level" -> value for this batch
+        const misses = [];
+
+        for (const { itemHrid, enhancementLevel = 0 } of items) {
+            const key = `${itemHrid}:${enhancementLevel}`;
+            if (unitValues.has(key)) continue;
+
+            // A key missing from priceMap is not the same as a null price, so mark it separately
+            const prices = getPriceKeys(itemHrid, enhancementLevel, gameData).map((priceKey) =>
+                priceKey in priceMap ? priceMap[priceKey] : '-'
+            );
+            const inputs = `${optionsKey}|${prices.join(',')}`;
+
+            const cached = unitValueCache.get(key);
+            if (cached && cached.inputs === inputs) {
+                unitValues.set(key, cached.value);
+            } else {
+                unitValues.set(key, null);
+                misses.push({ key, inputs, itemHrid, enhancementLevel });
+            }
+        }
+
+        if (misses.length > 0) {
+            const values = await calculateUnitValues(misses, priceMap, enhancementParams, configOptions, gameData);
+            misses.forEach(({ key, inputs }, index) => {
+                unitValues.set(key, values[index]);
+                unitValueCache.set(key, { inputs, value: values[index] });
+            });
+        }
+
+        return items.map(({ itemHrid, enhancementLevel = 0, count = 1 }) => {
+            return unitValues.get(`${itemHrid}:${enhancementLevel}`) * count;
+        });
+    }
+
+    /**
+     * Calculate per-unit values in the workers, sending only the data these items need
+     * @param {Array<{itemHrid: string, enhancementLevel: number}>} items - Items to value
+     * @param {Object} fullPriceMap - Price map for all items
+     * @param {Object} enhancementParams - Enhancement parameters read by the worker
+     * @param {Object} configOptions - Configuration options
+     * @param {Object} gameData - Game data
+     * @returns {Promise<number[]>} Values in same order as items
+     */
+    async function calculateUnitValues(items, fullPriceMap, enhancementParams, configOptions, gameData) {
         const pool = await getWorkerPool();
 
-        // Prepare data for workers - need to include item details, material details, and actionDetailMap
-        const itemsWithDetails = items.map((item, index) => {
-            const itemDetails = gameData.itemDetailMap[item.itemHrid];
+        const actions = getPrimaryOutputActions(gameData.actionDetailMap);
+        const priceMap = {};
+        const actionDetailMap = {};
+        for (const { itemHrid, enhancementLevel } of items) {
+            for (const priceKey of getPriceKeys(itemHrid, enhancementLevel, gameData)) {
+                if (priceKey in fullPriceMap) {
+                    priceMap[priceKey] = fullPriceMap[priceKey];
+                }
+            }
+            for (const hrid of getValuationDependencies(itemHrid, gameData).producedHrids) {
+                const action = actions.get(hrid);
+                if (action) {
+                    actionDetailMap[hrid] = {
+                        outputItems: action.outputItems,
+                        inputItems: action.inputItems,
+                        upgradeItemHrid: action.upgradeItemHrid,
+                    };
+                }
+            }
+        }
+
+        // Prepare data for workers
+        const itemsWithDetails = items.map(({ itemHrid, enhancementLevel }, index) => {
+            const itemDetails = gameData.itemDetailMap[itemHrid];
 
             // Include material item details for sellPrice fallback
             const allItemDetails = {};
-            if (itemDetails && itemDetails.enhancementCosts) {
-                for (const material of itemDetails.enhancementCosts) {
-                    const materialDetail = gameData.itemDetailMap[material.itemHrid];
-                    if (materialDetail) {
-                        allItemDetails[material.itemHrid] = {
-                            sellPrice: materialDetail.sellPrice,
-                            name: materialDetail.name,
-                        };
-                    }
+            for (const material of itemDetails?.enhancementCosts || []) {
+                const materialDetail = gameData.itemDetailMap[material.itemHrid];
+                if (materialDetail) {
+                    allItemDetails[material.itemHrid] = { sellPrice: materialDetail.sellPrice };
                 }
             }
 
             return {
                 itemIndex: index,
-                item,
+                item: { itemHrid, enhancementLevel, count: 1 },
                 priceMap,
                 useHighEnhancementCost: configOptions.useHighEnhancementCost,
                 minLevel: configOptions.minLevel,
-                enhancementParams: configOptions.enhancementParams,
-                itemDetails: itemDetails ? { ...itemDetails, allItemDetails } : {},
-                actionDetailMap: gameData.actionDetailMap,
+                enhancementParams,
+                itemDetails: itemDetails
+                    ? {
+                          itemLevel: itemDetails.itemLevel,
+                          enhancementCosts: itemDetails.enhancementCosts,
+                          protectionItemHrids: itemDetails.protectionItemHrids,
+                          allItemDetails,
+                      }
+                    : {},
+                actionDetailMap,
             };
         });
 
@@ -19982,41 +20633,31 @@ self.onmessage = function (e) {
         if (!gameData) return 0;
 
         // Find the action that produces this item
-        for (const action of Object.values(gameData.actionDetailMap || {})) {
-            if (action.outputItems) {
-                for (const output of action.outputItems) {
-                    if (output.itemHrid === itemHrid) {
-                        // Found the crafting action, calculate material costs
-                        let inputCost = 0;
+        const produced = getAnyOutputActions(gameData.actionDetailMap).get(itemHrid);
+        if (!produced) return 0;
 
-                        // Add input items
-                        if (action.inputItems && action.inputItems.length > 0) {
-                            for (const input of action.inputItems) {
-                                const inputPrice = getMarketPrice(input.itemHrid, 0, null);
-                                inputCost += inputPrice * input.count;
-                            }
-                        }
+        const { action, outputCount } = produced;
+        let inputCost = 0;
 
-                        // Apply Artisan Tea reduction (0.9x) to input materials
-                        inputCost *= 0.9;
-
-                        // Add upgrade item cost (not affected by Artisan Tea)
-                        let upgradeCost = 0;
-                        if (action.upgradeItemHrid) {
-                            const upgradePrice = getMarketPrice(action.upgradeItemHrid, 0, null);
-                            upgradeCost = upgradePrice;
-                        }
-
-                        const totalCost = inputCost + upgradeCost;
-
-                        // Divide by output count to get per-item cost
-                        return totalCost / (output.count || 1);
-                    }
-                }
+        // Add input items
+        if (action.inputItems && action.inputItems.length > 0) {
+            for (const input of action.inputItems) {
+                const inputPrice = getMarketPrice(input.itemHrid, 0, null);
+                inputCost += inputPrice * input.count;
             }
         }
 
-        return 0;
+        // Apply Artisan Tea reduction (0.9x) to input materials
+        inputCost *= 0.9;
+
+        // Add upgrade item cost (not affected by Artisan Tea)
+        let upgradeCost = 0;
+        if (action.upgradeItemHrid) {
+            upgradeCost = getMarketPrice(action.upgradeItemHrid, 0, null);
+        }
+
+        // Divide by output count to get per-item cost
+        return (inputCost + upgradeCost) / outputCount;
     }
 
     /**
@@ -20187,6 +20828,7 @@ self.onmessage = function (e) {
                 ? (async () => {
                       const priceMap = {};
                       if (priceCache) {
+                          const networthMode = config.getSettingValue('networth_pricingMode') || 'ask';
                           for (const [key, prices] of priceCache.entries()) {
                               if (typeof prices === 'number') {
                                   priceMap[key] = prices;
@@ -20195,7 +20837,6 @@ self.onmessage = function (e) {
                                   priceMap[key + '_ask'] = prices.ask;
                                   priceMap[key + '_bid'] = prices.bid;
                                   // Store selected pricing mode at the base key for worker item valuation
-                                  const networthMode = config.getSettingValue('networth_pricingMode') || 'ask';
                                   const modePrice = prices[networthMode];
                                   priceMap[key] = modePrice && modePrice > 0 ? modePrice : prices.ask;
                               } else {
@@ -20282,6 +20923,7 @@ self.onmessage = function (e) {
         // OPTIMIZATION: Pre-fetch all market prices in one batch
         const itemsToPrice = [];
         const itemsToFetch = new Set();
+        const primaryOutputActions = getPrimaryOutputActions(gameData.actionDetailMap);
 
         // Helper to recursively add upgrade items
         const addItemWithUpgrades = (itemHrid) => {
@@ -20289,24 +20931,19 @@ self.onmessage = function (e) {
             itemsToFetch.add(itemHrid);
 
             // Find the crafting action for this item
-            for (const actionHrid in gameData.actionDetailMap) {
-                const action = gameData.actionDetailMap[actionHrid];
-                if (action.outputItems && action.outputItems.length > 0 && action.outputItems[0].itemHrid === itemHrid) {
-                    // Add all input materials to price fetch list
-                    if (action.inputItems) {
-                        for (const input of action.inputItems) {
-                            if (!itemsToFetch.has(input.itemHrid)) {
-                                itemsToFetch.add(input.itemHrid);
-                            }
-                        }
-                    }
+            const action = primaryOutputActions.get(itemHrid);
+            if (!action) return;
 
-                    // If this item has an upgrade item (e.g., refined items), recursively fetch that too
-                    if (action.upgradeItemHrid) {
-                        addItemWithUpgrades(action.upgradeItemHrid); // Recursive call
-                    }
-                    break;
+            // Add all input materials to price fetch list
+            if (action.inputItems) {
+                for (const input of action.inputItems) {
+                    itemsToFetch.add(input.itemHrid);
                 }
+            }
+
+            // If this item has an upgrade item (e.g., refined items), recursively fetch that too
+            if (action.upgradeItemHrid) {
+                addItemWithUpgrades(action.upgradeItemHrid); // Recursive call
             }
         };
 
@@ -20744,6 +21381,10 @@ self.onmessage = function (e) {
             if (!connectionState.isConnected()) return;
             if (!this.networthFeature?.currentData) return;
             if (!this.characterId) return;
+
+            await this.networthFeature.refreshIfHeldBack();
+            // The feature can be turned off or the character switched during the recalculation
+            if (!this.networthFeature?.currentData || !this.characterId) return;
 
             const data = this.networthFeature.currentData;
 
@@ -23355,6 +23996,9 @@ self.onmessage = function (e) {
             this.unregisterHandlers = [];
             this.isInitialized = false;
             this.networthFeature = null; // Reference to parent feature for recalculation
+            this.iconWrapper = null; // Wrapper for icon + text inside the container
+            this.textSpan = null;
+            this.hasIcon = false;
         }
 
         /**
@@ -23471,44 +24115,66 @@ self.onmessage = function (e) {
          * @param {string} value - Formatted value text
          */
         renderGoldDisplay(value) {
+            if (!this.textSpan || !this.container.contains(this.textSpan)) {
+                this.createGoldElements();
+            }
+
+            // The sprite may not be in the DOM yet on the first render, so retry until it is
+            if (!this.hasIcon) {
+                this.addGoldIcon();
+            }
+
+            const text = `Gold: ${value}`;
+            if (this.textSpan.textContent !== text) {
+                this.textSpan.textContent = text;
+            }
+        }
+
+        /**
+         * Create the wrapper and text elements inside the container
+         */
+        createGoldElements() {
             this.container.innerHTML = '';
+            this.hasIcon = false;
 
             // Create wrapper for icon + text
-            const wrapper = document.createElement('span');
-            wrapper.style.cssText = `
+            this.iconWrapper = document.createElement('span');
+            this.iconWrapper.style.cssText = `
             display: inline-flex;
             align-items: center;
             gap: 4px;
         `;
 
+            this.textSpan = document.createElement('span');
+            this.iconWrapper.appendChild(this.textSpan);
+            this.container.appendChild(this.iconWrapper);
+        }
+
+        /**
+         * Add the coin icon using the game's sprite, if it can be found
+         */
+        addGoldIcon() {
             // Get current items sprite URL from DOM
             const itemsSpriteUrl = this.getItemsSpriteUrl();
-
-            // Create SVG icon using game's sprite
-            if (itemsSpriteUrl) {
-                const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-                svg.setAttribute('width', '16');
-                svg.setAttribute('height', '16');
-                svg.style.cssText = `
-                vertical-align: middle;
-                fill: currentColor;
-            `;
-
-                // Create use element with external sprite reference
-                const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-                use.setAttribute('href', `${itemsSpriteUrl}#coin`);
-                svg.appendChild(use);
-
-                wrapper.appendChild(svg);
+            if (!itemsSpriteUrl) {
+                return;
             }
 
-            // Create text span
-            const textSpan = document.createElement('span');
-            textSpan.textContent = `Gold: ${value}`;
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            svg.setAttribute('width', '16');
+            svg.setAttribute('height', '16');
+            svg.style.cssText = `
+            vertical-align: middle;
+            fill: currentColor;
+        `;
 
-            // Assemble
-            wrapper.appendChild(textSpan);
-            this.container.appendChild(wrapper);
+            // Create use element with external sprite reference
+            const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+            use.setAttribute('href', `${itemsSpriteUrl}#coin`);
+            svg.appendChild(use);
+
+            this.iconWrapper.insertBefore(svg, this.textSpan);
+            this.hasIcon = true;
         }
 
         /**
@@ -23560,6 +24226,11 @@ self.onmessage = function (e) {
             this.currentData = null;
             this.isInitialized = false;
             this.networthFeature = null;
+            this.headline = null; // "Net Worth: X" toggle
+            this.chartBtn = null;
+            this.details = null; // Collapsible section with the full breakdown
+            this.detailsHTML = null; // HTML the details were last built from
+            this.detailsDirty = true; // True if the details don't reflect currentData yet
         }
 
         /**
@@ -23610,6 +24281,7 @@ self.onmessage = function (e) {
             }
 
             // Create container
+            this.headline = null;
             this.container = document.createElement('div');
             this.container.className = 'mwi-networth-panel';
             this.container.style.cssText = `
@@ -23646,50 +24318,123 @@ self.onmessage = function (e) {
                 return;
             }
 
-            // Preserve expand/collapse states before updating
-            const expandedStates = {};
-            const sectionsToPreserve = [
-                'mwi-networth-details',
-                'mwi-current-assets-details',
-                'mwi-equipment-breakdown',
-                'mwi-inventory-breakdown',
-                'mwi-listings-breakdown',
-                'mwi-fixed-assets-details',
-                'mwi-houses-breakdown',
-                'mwi-abilities-details',
-                'mwi-equipped-abilities-breakdown',
-                'mwi-other-abilities-breakdown',
-                'mwi-ability-books-breakdown',
-                'mwi-excluded-details',
-            ];
+            if (!this.headline) {
+                this.buildPanel();
+            }
 
-            // Also preserve inventory category states
-            const inventoryCategories = Object.keys(networthData.currentAssets.inventory.byCategory || {});
-            inventoryCategories.forEach((categoryName) => {
-                const categoryId = `mwi-inventory-${categoryName.toLowerCase().replace(/\s+/g, '-')}`;
-                sectionsToPreserve.push(categoryId);
-            });
+            const chartBtnDisplay = config.getSetting('networth_historyChart') ? '' : 'none';
+            if (this.chartBtn.style.display !== chartBtnDisplay) {
+                this.chartBtn.style.display = chartBtnDisplay;
+            }
 
-            // Preserve chest item expand states
-            const byCatForState = networthData.currentAssets.inventory.byCategory || {};
-            for (const categoryData of Object.values(byCatForState)) {
-                for (const item of categoryData.items) {
-                    if (item.isOpenable && item.itemHrid) {
-                        const slug = item.itemHrid.split('/').pop();
-                        sectionsToPreserve.push(`mwi-chest-${slug}-detail`);
-                    }
+            this.detailsDirty = true;
+            this.updateHeadline();
+
+            // While collapsed (the default) the breakdown is only built once it is opened
+            if (this.isExpanded()) {
+                this.updateDetails();
+            }
+        }
+
+        /**
+         * Check if the breakdown is open
+         * @returns {boolean}
+         */
+        isExpanded() {
+            return this.details.style.display !== 'none';
+        }
+
+        /**
+         * Build the headline row and the empty details section
+         */
+        buildPanel() {
+            this.container.innerHTML = `
+            <div style="display: flex; align-items: center; gap: 6px;">
+                <div style="cursor: pointer; font-weight: bold; flex: 1;" id="mwi-networth-toggle"></div>
+                <span id="mwi-networth-chart-btn" title="Net Worth History Chart" style="
+                    cursor: pointer;
+                    font-size: 14px;
+                    opacity: 0.7;
+                    padding: 2px 4px;
+                    border-radius: 3px;
+                    line-height: 1;
+                ">&#x1F4C8;</span>
+                <span id="mwi-networth-exclusions-btn" title="Configure Net Worth Exclusions" style="
+                    cursor: pointer;
+                    font-size: 12px;
+                    opacity: 0.6;
+                    padding: 2px 4px;
+                    border-radius: 3px;
+                    line-height: 1;
+                ">🔧</span>
+            </div>
+            <div id="mwi-networth-details" style="display: none; margin-left: 20px;"></div>
+        `;
+
+            this.headline = this.container.querySelector('#mwi-networth-toggle');
+            this.chartBtn = this.container.querySelector('#mwi-networth-chart-btn');
+            this.details = this.container.querySelector('#mwi-networth-details');
+            this.detailsHTML = null;
+
+            this.setupListeners();
+        }
+
+        /**
+         * Update the headline text if it changed
+         */
+        updateHeadline() {
+            const total = formatters_js.networthFormatter(Math.round(this.currentData.totalNetworth));
+            const text = `${this.isExpanded() ? '-' : '+'} Net Worth: ${total}`;
+            if (this.headline.textContent !== text) {
+                this.headline.textContent = text;
+            }
+        }
+
+        /**
+         * Bring the details in line with currentData, keeping sections open that were open.
+         * Leaves the DOM alone if nothing visible changed.
+         */
+        updateDetails() {
+            this.detailsDirty = false;
+
+            const html = this.renderDetails(this.currentData);
+            if (html === this.detailsHTML) {
+                return;
+            }
+
+            const expandedIds = new Set();
+            for (const toggle of this.details.querySelectorAll('[id$="-toggle"]')) {
+                if (toggle.nextElementSibling.style.display !== 'none') {
+                    expandedIds.add(toggle.id);
                 }
             }
 
-            sectionsToPreserve.forEach((id) => {
-                const elem = this.container.querySelector(`#${id}`);
-                if (elem) {
-                    expandedStates[id] = elem.style.display !== 'none';
-                }
-            });
+            this.details.innerHTML = html;
+            this.detailsHTML = html;
 
-            const totalNetworth = formatters_js.networthFormatter(Math.round(networthData.totalNetworth));
-            const showChartBtn = config.getSetting('networth_historyChart');
+            for (const toggle of this.details.querySelectorAll('[id$="-toggle"]')) {
+                if (expandedIds.has(toggle.id)) {
+                    this.setSectionExpanded(toggle, true);
+                }
+            }
+        }
+
+        /**
+         * Expand or collapse a section. Its content is always the element right after the toggle.
+         * @param {HTMLElement} toggle - Section toggle element
+         * @param {boolean} expanded - Whether to show the section content
+         */
+        setSectionExpanded(toggle, expanded) {
+            toggle.nextElementSibling.style.display = expanded ? 'block' : 'none';
+            toggle.textContent = toggle.textContent.trim().replace(/^[+-] /, expanded ? '- ' : '+ ');
+        }
+
+        /**
+         * Render the full breakdown HTML
+         * @param {Object} networthData - Networth data from calculator
+         * @returns {string} HTML string
+         */
+        renderDetails(networthData) {
             const ca = networthData.currentAssets;
             const fa = networthData.fixedAssets;
             const excl = networthData.excluded ?? { total: 0, items: [] };
@@ -23703,33 +24448,7 @@ self.onmessage = function (e) {
             const showAbilities = fa.abilities.totalCost > 0;
             const showExcluded = excl.total > 0;
 
-            this.container.innerHTML = `
-            <div style="display: flex; align-items: center; gap: 6px;">
-                <div style="cursor: pointer; font-weight: bold; flex: 1;" id="mwi-networth-toggle">
-                    + Net Worth: ${totalNetworth}
-                </div>
-                ${
-                    showChartBtn
-                        ? `<span id="mwi-networth-chart-btn" title="Net Worth History Chart" style="
-                    cursor: pointer;
-                    font-size: 14px;
-                    opacity: 0.7;
-                    padding: 2px 4px;
-                    border-radius: 3px;
-                    line-height: 1;
-                ">&#x1F4C8;</span>`
-                        : ''
-                }
-                <span id="mwi-networth-exclusions-btn" title="Configure Net Worth Exclusions" style="
-                    cursor: pointer;
-                    font-size: 12px;
-                    opacity: 0.6;
-                    padding: 2px 4px;
-                    border-radius: 3px;
-                    line-height: 1;
-                ">🔧</span>
-            </div>
-            <div id="mwi-networth-details" style="display: none; margin-left: 20px;">
+            return `
                 ${
                     showCurrentAssets
                         ? `
@@ -23866,36 +24585,7 @@ self.onmessage = function (e) {
                 `
                         : ''
                 }
-            </div>
         `;
-
-            // Restore expand/collapse states after updating
-            sectionsToPreserve.forEach((id) => {
-                const elem = this.container.querySelector(`#${id}`);
-                if (elem && expandedStates[id]) {
-                    elem.style.display = 'block';
-
-                    // Derive the toggle button ID from the detail ID.
-                    // Fixed sections use suffixes like -details, -breakdown, -detail → strip and append -toggle.
-                    // Dynamic sections (e.g. inventory categories: mwi-inventory-loot) use id + '-toggle'.
-                    let toggleId = id
-                        .replace('-details', '-toggle')
-                        .replace('-breakdown', '-toggle')
-                        .replace('-detail', '-toggle');
-                    if (toggleId === id) {
-                        toggleId = id + '-toggle';
-                    }
-
-                    const toggleBtn = this.container.querySelector(`#${toggleId}`);
-                    if (toggleBtn) {
-                        const currentText = toggleBtn.textContent;
-                        toggleBtn.textContent = currentText.replace('+ ', '- ');
-                    }
-                }
-            });
-
-            // Set up event listeners for all toggles
-            this.setupToggleListeners(networthData);
         }
 
         /**
@@ -24045,190 +24735,74 @@ self.onmessage = function (e) {
         }
 
         /**
-         * Set up toggle event listeners
-         * @param {Object} networthData - Networth data
+         * Set up event listeners. Attached once per panel: the details use event delegation,
+         * so rebuilding their HTML needs no new listeners.
          */
-        setupToggleListeners(networthData) {
-            const ca = networthData.currentAssets;
-            const fa = networthData.fixedAssets;
-            const excl = networthData.excluded ?? { total: 0};
-
+        setupListeners() {
             // Main networth toggle
-            this.setupToggle(
-                'mwi-networth-toggle',
-                'mwi-networth-details',
-                `Net Worth: ${formatters_js.networthFormatter(Math.round(networthData.totalNetworth))}`
-            );
+            this.headline.addEventListener('click', () => {
+                if (!this.currentData) return;
+
+                const expand = !this.isExpanded();
+                if (expand && this.detailsDirty) {
+                    this.updateDetails();
+                }
+                this.details.style.display = expand ? 'block' : 'none';
+                this.updateHeadline();
+            });
 
             // Chart button
-            const chartBtn = this.container.querySelector('#mwi-networth-chart-btn');
-            if (chartBtn) {
-                chartBtn.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    networthHistoryChart.openModal();
-                });
-                chartBtn.addEventListener('mouseenter', () => {
-                    chartBtn.style.opacity = '1';
-                });
-                chartBtn.addEventListener('mouseleave', () => {
-                    chartBtn.style.opacity = '0.7';
-                });
-            }
+            this.chartBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                networthHistoryChart.openModal();
+            });
+            this.setupHoverOpacity(this.chartBtn, '0.7');
 
             // Exclusions button
             const exclusionsBtn = this.container.querySelector('#mwi-networth-exclusions-btn');
-            if (exclusionsBtn) {
-                exclusionsBtn.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    networthExclusionPopup.open(networthData, () => {
-                        if (this.networthFeature) this.networthFeature.recalculate();
-                    });
+            exclusionsBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                networthExclusionPopup.open(this.currentData, () => {
+                    if (this.networthFeature) this.networthFeature.recalculate();
                 });
-                exclusionsBtn.addEventListener('mouseenter', () => {
-                    exclusionsBtn.style.opacity = '1';
-                });
-                exclusionsBtn.addEventListener('mouseleave', () => {
-                    exclusionsBtn.style.opacity = '0.6';
-                });
-            }
+            });
+            this.setupHoverOpacity(exclusionsBtn, '0.6');
 
-            // Current assets toggle
-            if (ca.total > 0) {
-                this.setupToggle(
-                    'mwi-current-assets-toggle',
-                    'mwi-current-assets-details',
-                    `Current Assets: ${formatters_js.networthFormatter(Math.round(ca.total))}`
-                );
-            }
-
-            // Equipment toggle
-            if (ca.equipped.value > 0) {
-                this.setupToggle(
-                    'mwi-equipment-toggle',
-                    'mwi-equipment-breakdown',
-                    `Equipment value: ${formatters_js.networthFormatter(Math.round(ca.equipped.value))}`
-                );
-            }
-
-            // Inventory toggle
-            if (ca.inventory.value > 0) {
-                this.setupToggle(
-                    'mwi-inventory-toggle',
-                    'mwi-inventory-breakdown',
-                    `Inventory value: ${formatters_js.networthFormatter(Math.round(ca.inventory.value))}`
-                );
-
-                // Inventory category toggles
-                Object.entries(ca.inventory.byCategory || {}).forEach(([categoryName, categoryData]) => {
-                    const categoryId = `mwi-inventory-${categoryName.toLowerCase().replace(/\s+/g, '-')}`;
-                    const categoryToggleId = `${categoryId}-toggle`;
-                    this.setupToggle(
-                        categoryToggleId,
-                        categoryId,
-                        `${categoryName}: ${formatters_js.networthFormatter(Math.round(categoryData.totalValue))}`
-                    );
-                });
-
-                // Per-chest item toggles (openable items)
-                for (const categoryData of Object.values(ca.inventory.byCategory || {})) {
-                    for (const item of categoryData.items) {
-                        if (item.isOpenable && item.itemHrid) {
-                            const slug = item.itemHrid.split('/').pop();
-                            this.setupToggle(
-                                `mwi-chest-${slug}-toggle`,
-                                `mwi-chest-${slug}-detail`,
-                                `${item.name} x${formatters_js.formatKMB(item.count)}: ${formatters_js.networthFormatter(Math.round(item.value))}`
-                            );
-                        }
-                    }
+            // Section toggles and ✕ remove buttons on excluded rows
+            this.details.addEventListener('click', async (e) => {
+                const removeBtn = e.target.closest('.mwi-excluded-remove');
+                if (removeBtn) {
+                    await removeExclusion(removeBtn.dataset.type, removeBtn.dataset.value);
+                    if (this.networthFeature) this.networthFeature.recalculate();
+                    return;
                 }
-            }
 
-            // Market Listings toggle
-            if (ca.listings.value > 0) {
-                this.setupToggle(
-                    'mwi-listings-toggle',
-                    'mwi-listings-breakdown',
-                    `Market listings: ${formatters_js.networthFormatter(Math.round(ca.listings.value))}`
-                );
-            }
-
-            // Fixed assets toggle
-            if (fa.total > 0) {
-                this.setupToggle(
-                    'mwi-fixed-assets-toggle',
-                    'mwi-fixed-assets-details',
-                    `Fixed Assets: ${formatters_js.networthFormatter(Math.round(fa.total))}`
-                );
-            }
-
-            // Houses toggle
-            if (fa.houses.totalCost > 0) {
-                this.setupToggle(
-                    'mwi-houses-toggle',
-                    'mwi-houses-breakdown',
-                    `Houses: ${formatters_js.networthFormatter(Math.round(fa.houses.totalCost))}`
-                );
-            }
-
-            // Abilities toggle
-            if (fa.abilities.totalCost > 0) {
-                this.setupToggle(
-                    'mwi-abilities-toggle',
-                    'mwi-abilities-details',
-                    `Abilities: ${formatters_js.networthFormatter(Math.round(fa.abilities.totalCost))}`
-                );
-
-                // Equipped abilities toggle
-                this.setupToggle(
-                    'mwi-equipped-abilities-toggle',
-                    'mwi-equipped-abilities-breakdown',
-                    `Equipped (${fa.abilities.equippedBreakdown.length}): ${formatters_js.networthFormatter(Math.round(fa.abilities.equippedCost))}`
-                );
-
-                // Other abilities toggle (if exists)
-                if (fa.abilities.otherBreakdown.length > 0) {
-                    this.setupToggle(
-                        'mwi-other-abilities-toggle',
-                        'mwi-other-abilities-breakdown',
-                        `Other Abilities: ${formatters_js.networthFormatter(Math.round(fa.abilities.totalCost - fa.abilities.equippedCost))}`
-                    );
+                const toggle = e.target.closest('[id$="-toggle"]');
+                if (toggle && this.details.contains(toggle)) {
+                    this.setSectionExpanded(toggle, toggle.nextElementSibling.style.display === 'none');
                 }
-            }
+            });
 
-            // Ability books toggle (if exists)
-            if (fa.abilityBooks.breakdown.length > 0) {
-                this.setupToggle(
-                    'mwi-ability-books-toggle',
-                    'mwi-ability-books-breakdown',
-                    `Ability Books: ${formatters_js.networthFormatter(Math.round(fa.abilityBooks.totalCost))}`
-                );
-            }
+            const setRemoveBtnColor = (e, color) => {
+                const removeBtn = e.target.closest('.mwi-excluded-remove');
+                if (removeBtn) removeBtn.style.color = color;
+            };
+            this.details.addEventListener('mouseover', (e) => setRemoveBtnColor(e, 'rgba(255,100,100,1)'));
+            this.details.addEventListener('mouseout', (e) => setRemoveBtnColor(e, 'rgba(255,100,100,0.7)'));
+        }
 
-            // Excluded toggle
-            if (excl.total > 0) {
-                this.setupToggle(
-                    'mwi-excluded-toggle',
-                    'mwi-excluded-details',
-                    `Excluded: ${formatters_js.networthFormatter(Math.round(excl.total))}`
-                );
-
-                // ✕ remove buttons on excluded rows
-                this.container.querySelectorAll('.mwi-excluded-remove').forEach((btn) => {
-                    btn.addEventListener('mouseenter', () => {
-                        btn.style.color = 'rgba(255,100,100,1)';
-                    });
-                    btn.addEventListener('mouseleave', () => {
-                        btn.style.color = 'rgba(255,100,100,0.7)';
-                    });
-                    btn.addEventListener('click', async () => {
-                        const type = btn.dataset.type;
-                        const value = btn.dataset.value;
-                        await removeExclusion(type, value);
-                        if (this.networthFeature) this.networthFeature.recalculate();
-                    });
-                });
-            }
+        /**
+         * Make a button fully opaque while hovered
+         * @param {HTMLElement} button - Button element
+         * @param {string} restingOpacity - Opacity when not hovered
+         */
+        setupHoverOpacity(button, restingOpacity) {
+            button.addEventListener('mouseenter', () => {
+                button.style.opacity = '1';
+            });
+            button.addEventListener('mouseleave', () => {
+                button.style.opacity = restingOpacity;
+            });
         }
 
         /**
@@ -24295,25 +24869,6 @@ self.onmessage = function (e) {
         }
 
         /**
-         * Set up a single toggle button
-         * @param {string} toggleId - Toggle button element ID
-         * @param {string} detailsId - Details element ID
-         * @param {string} label - Label text (without +/- prefix)
-         */
-        setupToggle(toggleId, detailsId, label) {
-            const toggleBtn = this.container.querySelector(`#${toggleId}`);
-            const details = this.container.querySelector(`#${detailsId}`);
-
-            if (!toggleBtn || !details) return;
-
-            toggleBtn.addEventListener('click', () => {
-                const isCollapsed = details.style.display === 'none';
-                details.style.display = isCollapsed ? 'block' : 'none';
-                toggleBtn.textContent = (isCollapsed ? '- ' : '+ ') + label;
-            });
-        }
-
-        /**
          * Refresh colors on existing panel
          */
         refresh() {
@@ -24337,6 +24892,7 @@ self.onmessage = function (e) {
             this.unregisterHandlers.forEach((unregister) => unregister());
             this.unregisterHandlers = [];
             this.currentData = null;
+            this.headline = null;
             this.isInitialized = false;
         }
     }
@@ -24482,10 +25038,55 @@ self.onmessage = function (e) {
     }
 
     /**
+     * Visible Task
+     * Holds back display work while the tab is hidden and runs it once when the tab is shown again.
+     */
+
+    /**
+     * @param {Function} task - Work that only matters while the page can be seen (called without arguments)
+     * @returns {{run: Function, cancel: Function, isPending: Function}} run() does the work now, or once the
+     *  hidden tab is shown; cancel() drops held back work; isPending() tells if there is any
+     */
+    function createVisibleTask(task) {
+        let isPending = false;
+
+        const onVisibilityChange = () => {
+            if (document.hidden) return;
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+            // A separate timer per task, so the page can respond between them
+            setTimeout(() => {
+                if (!isPending) return;
+                isPending = false;
+                task();
+            }, 0);
+        };
+
+        const cancel = () => {
+            isPending = false;
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+        };
+
+        const run = () => {
+            if (document.hidden) {
+                isPending = true;
+                document.addEventListener('visibilitychange', onVisibilityChange);
+                return;
+            }
+            cancel();
+            task();
+        };
+
+        return { run, cancel, isPending: () => isPending };
+    }
+
+    /**
      * Networth Feature - Main Coordinator
      * Manages networth calculation and display updates
      */
 
+
+    const ITEMS_UPDATE_DELAY = 500; // Lets a burst of inventory changes finish first
+    const ITEMS_UPDATE_INTERVAL = 15000; // Inventory changes recalculate at most this often
 
     class NetworthFeature {
         constructor() {
@@ -24497,7 +25098,14 @@ self.onmessage = function (e) {
             this.pricingModeHandler = null;
             this.itemsUpdateHandler = null;
             this.priceUpdateDebounceTimer = null;
-            this.itemsUpdateDebounceTimer = null;
+            this.itemsUpdateTimer = null;
+            this.lastRecalculationAt = 0;
+            // Nobody sees the result while the tab is hidden, so wait until it is shown
+            this.refreshTask = createVisibleTask(() => {
+                if (this.isActive && connectionState.isConnected()) {
+                    this.recalculate();
+                }
+            });
         }
 
         /**
@@ -24557,11 +25165,7 @@ self.onmessage = function (e) {
             this.priceUpdateHandler = () => {
                 // Debounce price updates to avoid excessive recalculation
                 clearTimeout(this.priceUpdateDebounceTimer);
-                this.priceUpdateDebounceTimer = setTimeout(() => {
-                    if (this.isActive && connectionState.isConnected()) {
-                        this.recalculate();
-                    }
-                }, 1000); // 1 second debounce for price updates
+                this.priceUpdateDebounceTimer = setTimeout(() => this.refreshTask.run(), 1000);
             };
 
             marketAPI.on(this.priceUpdateHandler);
@@ -24577,50 +25181,44 @@ self.onmessage = function (e) {
 
             // Listen for inventory changes
             this.itemsUpdateHandler = () => {
-                // Debounce item updates with a maxWait so continuous actions still trigger a refresh
-                clearTimeout(this.itemsUpdateDebounceTimer);
-                this.itemsUpdateDebounceTimer = setTimeout(() => {
-                    if (this.isActive && connectionState.isConnected()) {
-                        clearTimeout(this.itemsUpdateMaxWaitTimer);
-                        this.itemsUpdateMaxWaitTimer = null;
-                        this.recalculate();
-                    }
-                }, 500); // 500ms debounce for inventory changes
+                if (this.itemsUpdateTimer) return;
 
-                // maxWait: force a recalculation at least every 30s under continuous load
-                if (!this.itemsUpdateMaxWaitTimer) {
-                    this.itemsUpdateMaxWaitTimer = setTimeout(() => {
-                        this.itemsUpdateMaxWaitTimer = null;
-                        clearTimeout(this.itemsUpdateDebounceTimer);
-                        this.itemsUpdateDebounceTimer = null;
-                        if (this.isActive && connectionState.isConnected()) {
-                            this.recalculate();
-                        }
-                    }, 5000);
-                }
+                const nextAllowedAt = this.lastRecalculationAt + ITEMS_UPDATE_INTERVAL;
+                this.itemsUpdateTimer = setTimeout(
+                    () => {
+                        this.itemsUpdateTimer = null;
+                        this.refreshTask.run();
+                    },
+                    Math.max(ITEMS_UPDATE_DELAY, nextAllowedAt - Date.now())
+                );
             };
 
             dataManager.on('items_updated', this.itemsUpdateHandler);
         }
 
         /**
-         * Pause event listeners (called when tab is hidden)
+         * Drop scheduled recalculations (called when the connection is lost)
          */
         pauseListeners() {
-            // Clear any pending debounce timers
             clearTimeout(this.priceUpdateDebounceTimer);
-            clearTimeout(this.itemsUpdateDebounceTimer);
-            clearTimeout(this.itemsUpdateMaxWaitTimer);
-            this.itemsUpdateMaxWaitTimer = null;
+            clearTimeout(this.itemsUpdateTimer);
+            this.itemsUpdateTimer = null;
+            this.refreshTask.cancel();
         }
 
         /**
-         * Resume event listeners (called when tab is visible)
+         * Catch up after a lost connection
          */
         resumeListeners() {
-            // Recalculate immediately when resuming
-            if (this.isActive && connectionState.isConnected()) {
-                this.recalculate();
+            this.refreshTask.run();
+        }
+
+        /**
+         * Do a recalculation that is being held back because the tab is hidden, if there is one
+         */
+        async refreshIfHeldBack() {
+            if (this.refreshTask.isPending()) {
+                await this.recalculate();
             }
         }
 
@@ -24631,6 +25229,12 @@ self.onmessage = function (e) {
             if (!connectionState.isConnected()) {
                 return;
             }
+
+            // Everything scheduled so far is covered by this recalculation
+            clearTimeout(this.itemsUpdateTimer);
+            this.itemsUpdateTimer = null;
+            this.refreshTask.cancel();
+            this.lastRecalculationAt = Date.now();
 
             try {
                 // Calculate networth
@@ -24657,11 +25261,7 @@ self.onmessage = function (e) {
          * Disable the feature
          */
         disable() {
-            // Clear debounce timers
-            clearTimeout(this.priceUpdateDebounceTimer);
-            clearTimeout(this.itemsUpdateDebounceTimer);
-            clearTimeout(this.itemsUpdateMaxWaitTimer);
-            this.itemsUpdateMaxWaitTimer = null;
+            this.pauseListeners();
 
             // Unregister event listeners
             if (this.priceUpdateHandler) {
@@ -24702,6 +25302,37 @@ self.onmessage = function (e) {
     }
 
     const networthFeature = new NetworthFeature();
+
+    /**
+     * DOM Write Helpers
+     * Skip attribute/style writes that would not change anything. Even an identical write
+     * can invalidate styles and wake up mutation observers, for every inventory tile.
+     */
+
+    /**
+     * Set a data attribute only if its value changes
+     * @param {HTMLElement} elem - Element to update
+     * @param {string} key - Dataset key
+     * @param {string|number} value - New value
+     */
+    function setDatasetValue(elem, key, value) {
+        const text = String(value);
+        if (elem.dataset[key] !== text) {
+            elem.dataset[key] = text;
+        }
+    }
+
+    /**
+     * Set the CSS order only if it changes
+     * @param {HTMLElement} elem - Element to update
+     * @param {string|number} order - New order ('' clears it)
+     */
+    function setStyleOrder(elem, order) {
+        const text = String(order);
+        if (elem.style.order !== text) {
+            elem.style.order = text;
+        }
+    }
 
     /**
      * Inventory Badge Manager
@@ -24831,7 +25462,8 @@ self.onmessage = function (e) {
          * Render all badges on all items from all providers
          */
         async renderAllBadges() {
-            if (!this.currentInventoryElem) return;
+            // Nothing to render while the inventory is closed
+            if (!this.currentInventoryElem?.isConnected) return;
 
             // Cooldown check for renderAllBadges
             const now = Date.now();
@@ -24887,7 +25519,7 @@ self.onmessage = function (e) {
          * Calculate prices for all items in inventory
          */
         async calculatePricesForAllItems() {
-            if (!this.currentInventoryElem) return;
+            if (!this.currentInventoryElem?.isConnected) return;
 
             // Prevent recursive calls
             if (this.isCalculating) {
@@ -24932,13 +25564,34 @@ self.onmessage = function (e) {
                 }
             }
 
+            // OPTIMIZATION: Pre-fetch all market prices once for every category
+            const priceCache = inventory ? this.getInventoryPrices(inventory) : null;
+
             // Process each category
             for (const categoryDiv of inventoryElem.children) {
                 const itemElems = categoryDiv.querySelectorAll('[class*="Item_itemContainer"]');
-                await this.calculateItemPrices(itemElems, inventory, inventoryLookup);
+                await this.calculateItemPrices(itemElems, inventory, inventoryLookup, priceCache);
             }
 
             this.isCalculating = false;
+        }
+
+        /**
+         * Fetch market prices for everything in the inventory in one batch
+         * @param {Array} inventory - Inventory data
+         * @returns {Map<string, Object>} Map of "hrid:level" -> { ask, bid }
+         */
+        getInventoryPrices(inventory) {
+            const itemsToPrice = [];
+            for (const item of inventory) {
+                if (item.itemLocationHrid === '/item_locations/inventory') {
+                    itemsToPrice.push({
+                        itemHrid: item.itemHrid,
+                        enhancementLevel: item.enhancementLevel || 0,
+                    });
+                }
+            }
+            return marketAPI.getPricesBatch(itemsToPrice);
         }
 
         /**
@@ -24946,8 +25599,9 @@ self.onmessage = function (e) {
          * @param {NodeList} itemElems - Item elements
          * @param {Array} cachedInventory - Optional cached inventory data
          * @param {Map} cachedInventoryLookup - Optional cached inventory lookup map
+         * @param {Map} cachedPrices - Optional prices from getInventoryPrices()
          */
-        async calculateItemPrices(itemElems, cachedInventory = null, cachedInventoryLookup = null) {
+        async calculateItemPrices(itemElems, cachedInventory = null, cachedInventoryLookup = null, cachedPrices = null) {
             const gameData = dataManager.getInitClientData();
             if (!gameData) {
                 console.warn('[InventoryBadgeManager] Game data not available yet');
@@ -24976,17 +25630,7 @@ self.onmessage = function (e) {
                 }
             }
 
-            // OPTIMIZATION: Pre-fetch all market prices in one batch
-            const itemsToPrice = [];
-            for (const item of inventory) {
-                if (item.itemLocationHrid === '/item_locations/inventory') {
-                    itemsToPrice.push({
-                        itemHrid: item.itemHrid,
-                        enhancementLevel: item.enhancementLevel || 0,
-                    });
-                }
-            }
-            const priceCache = marketAPI.getPricesBatch(itemsToPrice);
+            const priceCache = cachedPrices || this.getInventoryPrices(inventory);
 
             // Get settings for high enhancement cost mode. The expensive
             // calculateEnhancementPath path only runs when the Net Worth feature
@@ -25026,10 +25670,10 @@ self.onmessage = function (e) {
 
                 // Skip actual currency items
                 if (currencyHrids.has(itemHrid)) {
-                    itemElem.dataset.askPrice = 0;
-                    itemElem.dataset.bidPrice = 0;
-                    itemElem.dataset.askValue = 0;
-                    itemElem.dataset.bidValue = 0;
+                    setDatasetValue(itemElem, 'askPrice', 0);
+                    setDatasetValue(itemElem, 'bidPrice', 0);
+                    setDatasetValue(itemElem, 'askValue', 0);
+                    setDatasetValue(itemElem, 'bidValue', 0);
                     continue;
                 }
 
@@ -25051,16 +25695,16 @@ self.onmessage = function (e) {
 
                     if (isCharm && sellPrice) {
                         // Use sell price for trainee charms
-                        itemElem.dataset.askPrice = sellPrice;
-                        itemElem.dataset.bidPrice = sellPrice;
-                        itemElem.dataset.askValue = sellPrice * itemCount;
-                        itemElem.dataset.bidValue = sellPrice * itemCount;
+                        setDatasetValue(itemElem, 'askPrice', sellPrice);
+                        setDatasetValue(itemElem, 'bidPrice', sellPrice);
+                        setDatasetValue(itemElem, 'askValue', sellPrice * itemCount);
+                        setDatasetValue(itemElem, 'bidValue', sellPrice * itemCount);
                     } else {
                         // Other trainee items (weapons/armor) remain at 0
-                        itemElem.dataset.askPrice = 0;
-                        itemElem.dataset.bidPrice = 0;
-                        itemElem.dataset.askValue = 0;
-                        itemElem.dataset.bidValue = 0;
+                        setDatasetValue(itemElem, 'askPrice', 0);
+                        setDatasetValue(itemElem, 'bidPrice', 0);
+                        setDatasetValue(itemElem, 'askValue', 0);
+                        setDatasetValue(itemElem, 'bidValue', 0);
                     }
                     continue;
                 }
@@ -25079,10 +25723,10 @@ self.onmessage = function (e) {
                             netValue -= keyPrice;
                         }
 
-                        itemElem.dataset.askPrice = netValue;
-                        itemElem.dataset.bidPrice = netValue;
-                        itemElem.dataset.askValue = netValue * itemCount;
-                        itemElem.dataset.bidValue = netValue * itemCount;
+                        setDatasetValue(itemElem, 'askPrice', netValue);
+                        setDatasetValue(itemElem, 'bidPrice', netValue);
+                        setDatasetValue(itemElem, 'askValue', netValue * itemCount);
+                        setDatasetValue(itemElem, 'bidValue', netValue * itemCount);
                         continue;
                     }
                 }
@@ -25203,12 +25847,12 @@ self.onmessage = function (e) {
                 }
 
                 // Store per-item prices (for badge display)
-                itemElem.dataset.askPrice = askPrice;
-                itemElem.dataset.bidPrice = bidPrice;
+                setDatasetValue(itemElem, 'askPrice', askPrice);
+                setDatasetValue(itemElem, 'bidPrice', bidPrice);
 
                 // Store stack totals (for sorting and stack value badges)
-                itemElem.dataset.askValue = askPrice * itemCount;
-                itemElem.dataset.bidValue = bidPrice * itemCount;
+                setDatasetValue(itemElem, 'askValue', askPrice * itemCount);
+                setDatasetValue(itemElem, 'bidValue', bidPrice * itemCount);
             }
         }
 
@@ -25222,41 +25866,31 @@ self.onmessage = function (e) {
             if (!gameData) return 0;
 
             // Find the action that produces this item
-            for (const action of Object.values(gameData.actionDetailMap || {})) {
-                if (action.outputItems) {
-                    for (const output of action.outputItems) {
-                        if (output.itemHrid === itemHrid) {
-                            // Found the crafting action, calculate material costs
-                            let inputCost = 0;
+            const produced = getAnyOutputActions(gameData.actionDetailMap).get(itemHrid);
+            if (!produced) return 0;
 
-                            // Add input items
-                            if (action.inputItems && action.inputItems.length > 0) {
-                                for (const input of action.inputItems) {
-                                    const inputPrice = marketData_js.getItemPrice(input.itemHrid, { mode: 'ask' }) || 0;
-                                    inputCost += inputPrice * input.count;
-                                }
-                            }
+            const { action, outputCount } = produced;
+            let inputCost = 0;
 
-                            // Apply Artisan Tea reduction (0.9x) to input materials
-                            inputCost *= 0.9;
-
-                            // Add upgrade item cost (not affected by Artisan Tea)
-                            let upgradeCost = 0;
-                            if (action.upgradeItemHrid) {
-                                const upgradePrice = marketData_js.getItemPrice(action.upgradeItemHrid, { mode: 'ask' }) || 0;
-                                upgradeCost = upgradePrice;
-                            }
-
-                            const totalCost = inputCost + upgradeCost;
-
-                            // Divide by output count to get per-item cost
-                            return totalCost / (output.count || 1);
-                        }
-                    }
+            // Add input items
+            if (action.inputItems && action.inputItems.length > 0) {
+                for (const input of action.inputItems) {
+                    const inputPrice = marketData_js.getItemPrice(input.itemHrid, { mode: 'ask' }) || 0;
+                    inputCost += inputPrice * input.count;
                 }
             }
 
-            return 0;
+            // Apply Artisan Tea reduction (0.9x) to input materials
+            inputCost *= 0.9;
+
+            // Add upgrade item cost (not affected by Artisan Tea)
+            let upgradeCost = 0;
+            if (action.upgradeItemHrid) {
+                upgradeCost = marketData_js.getItemPrice(action.upgradeItemHrid, { mode: 'ask' }) || 0;
+            }
+
+            // Divide by output count to get per-item cost
+            return (inputCost + upgradeCost) / outputCount;
         }
 
         /**
@@ -25361,6 +25995,17 @@ self.onmessage = function (e) {
             this.isInitialized = false;
             this.itemsUpdatedHandler = null;
             this.itemsUpdatedDebounceTimer = null; // Debounce timer for items_updated events
+            this.itemsRefreshTask = createVisibleTask(() => {
+                if (this.currentInventoryElem) {
+                    inventoryBadgeManager.invalidateCache();
+                    this.applyCurrentSort();
+                }
+            });
+            this.priceRefreshTask = createVisibleTask(() => {
+                if (this.currentInventoryElem && this.isInitialized) {
+                    this.applyCurrentSort();
+                }
+            });
             this.priceUpdateHandler = null; // Handler for market price updates
             this.priceUpdateDebounceTimer = null; // Debounce timer for price updates
             this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
@@ -25444,12 +26089,7 @@ self.onmessage = function (e) {
             // Store handler reference for cleanup with debouncing
             this.itemsUpdatedHandler = () => {
                 clearTimeout(this.itemsUpdatedDebounceTimer);
-                this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                    if (this.currentInventoryElem) {
-                        inventoryBadgeManager.invalidateCache();
-                        this.applyCurrentSort();
-                    }
-                }, this.DEBOUNCE_DELAY);
+                this.itemsUpdatedDebounceTimer = setTimeout(() => this.itemsRefreshTask.run(), this.DEBOUNCE_DELAY);
             };
 
             // Listen for inventory changes to recalculate prices
@@ -25469,11 +26109,7 @@ self.onmessage = function (e) {
             const priceUpdateHandler = () => {
                 // Debounce price updates to avoid excessive recalculation
                 clearTimeout(this.priceUpdateDebounceTimer);
-                this.priceUpdateDebounceTimer = setTimeout(() => {
-                    if (this.currentInventoryElem && this.isInitialized) {
-                        this.applyCurrentSort();
-                    }
-                }, 500); // 500ms debounce for price updates
+                this.priceUpdateDebounceTimer = setTimeout(() => this.priceRefreshTask.run(), 500);
             };
 
             marketAPI.on(priceUpdateHandler);
@@ -25711,7 +26347,8 @@ self.onmessage = function (e) {
                 // Ensure category label stays at top
                 const label = categoryDiv.querySelector('[class*="Inventory_label"]');
                 if (label) {
-                    label.style.order = Number.MIN_SAFE_INTEGER;
+                    // The browser clamps this value, so check for "already set" instead of comparing
+                    if (!label.style.order) label.style.order = Number.MIN_SAFE_INTEGER;
                 }
 
                 // Get all item elements
@@ -25723,7 +26360,7 @@ self.onmessage = function (e) {
                 } else {
                     // Reset to default order
                     itemElems.forEach((itemElem) => {
-                        itemElem.style.order = 0;
+                        setStyleOrder(itemElem, 0);
                     });
                 }
             }
@@ -25749,7 +26386,7 @@ self.onmessage = function (e) {
 
             // Assign sequential order values (0, 1, 2, 3...)
             items.forEach((item, index) => {
-                item.elem.style.order = index;
+                setStyleOrder(item.elem, index);
             });
         }
 
@@ -25862,6 +26499,8 @@ self.onmessage = function (e) {
             this.itemsUpdatedDebounceTimer = null;
             clearTimeout(this.priceUpdateDebounceTimer);
             this.priceUpdateDebounceTimer = null;
+            this.itemsRefreshTask.cancel();
+            this.priceRefreshTask.cancel();
 
             if (this.itemsUpdatedHandler) {
                 dataManager.off('items_updated', this.itemsUpdatedHandler);
@@ -25920,6 +26559,12 @@ self.onmessage = function (e) {
             this.isInitialized = false;
             this.itemsUpdatedHandler = null;
             this.itemsUpdatedDebounceTimer = null; // Debounce timer for items_updated events
+            this.itemsRefreshTask = createVisibleTask(() => {
+                if (this.currentInventoryElem) {
+                    inventoryBadgeManager.invalidateCache();
+                    this.updateBadges();
+                }
+            });
             this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
         }
@@ -25993,12 +26638,7 @@ self.onmessage = function (e) {
             // Store handler reference for cleanup with debouncing
             this.itemsUpdatedHandler = () => {
                 clearTimeout(this.itemsUpdatedDebounceTimer);
-                this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                    if (this.currentInventoryElem) {
-                        inventoryBadgeManager.invalidateCache();
-                        this.updateBadges();
-                    }
-                }, this.DEBOUNCE_DELAY);
+                this.itemsUpdatedDebounceTimer = setTimeout(() => this.itemsRefreshTask.run(), this.DEBOUNCE_DELAY);
             };
 
             // Listen for inventory changes to recalculate prices
@@ -26149,6 +26789,7 @@ self.onmessage = function (e) {
             // Clear debounce timer
             clearTimeout(this.itemsUpdatedDebounceTimer);
             this.itemsUpdatedDebounceTimer = null;
+            this.itemsRefreshTask.cancel();
 
             if (this.itemsUpdatedHandler) {
                 dataManager.off('items_updated', this.itemsUpdatedHandler);
@@ -28196,6 +28837,7 @@ self.onmessage = function (e) {
             this._tileObserver = null; // MutationObserver for instant tile visibility on React swaps
             this._observedContainer = null; // Container currently being observed by _tileObserver
             this._dragBoundTiles = new WeakSet();
+            this._tilePlacements = new Map(); // tile → {order, tabId} collected during a layout pass
         }
 
         // -----------------------------------------------------------------------
@@ -28512,7 +29154,9 @@ self.onmessage = function (e) {
             // Add the active class — this makes Inventory_items a flex container,
             // applies display:contents to category wrappers, hides category labels,
             // and hides ALL tiles by default (via CSS).
-            invContainer.classList.add('cheezasha-ct-active');
+            if (!invContainer.classList.contains('cheezasha-ct-active')) {
+                invContainer.classList.add('cheezasha-ct-active');
+            }
             this._applyTileGap(invContainer);
 
             // Ensure the Inventory panel is visible
@@ -28525,14 +29169,9 @@ self.onmessage = function (e) {
             // Build tile map from all tiles currently in invContainer
             const tileMap = this._buildTileMap(invContainer);
 
-            // Reset all tiles: remove visible class, clear inline order, and drag state
+            // Tiles are only written at the end of the pass (_commitTilePlacements)
             const allTiles = invContainer.querySelectorAll('[class*="Item_itemContainer"]');
-            for (const tile of allTiles) {
-                tile.classList.remove('cheezasha-ct-visible', 'cheezasha-ct-drop-before', 'cheezasha-ct-drop-after');
-                tile.style.order = '';
-                tile.draggable = false;
-                delete tile.dataset.cheezashaTabId;
-            }
+            this._tilePlacements.clear();
 
             // Force full rebuild when tile count OR config item count changed — the lightweight path
             // reuses stale header order values that don't have enough order-space
@@ -28579,6 +29218,8 @@ self.onmessage = function (e) {
                 // Lightweight update: headers already exist, just re-apply tile order/visibility
                 this._updateTileVisibility(invContainer, tileMap);
             }
+
+            this._commitTilePlacements(allTiles);
 
             // Attach tile observer if not already watching this container.
             // The observer fires synchronously (as a microtask) after React swaps a tile
@@ -28720,10 +29361,7 @@ self.onmessage = function (e) {
                                 lbIndex++;
                             } else {
                                 for (const tile of this._claimTilesForHrid(hrid, tileMap)) {
-                                    tile.classList.add('cheezasha-ct-visible');
-                                    tile.style.order = String(currentOrder++);
-                                    tile.dataset.cheezashaTabId = tab.id;
-                                    this._setupTileDrag(tile);
+                                    this._tilePlacements.set(tile, { order: currentOrder++, tabId: tab.id });
                                 }
                             }
                         }
@@ -28760,16 +29398,17 @@ self.onmessage = function (e) {
             const contentContainer = this._findContentContainer();
             if (!contentContainer) return;
 
-            // Show the content container itself
-            contentContainer.style.display = '';
+            const setDisplay = (elem, display) => {
+                if (elem.style.display !== display) elem.style.display = display;
+            };
 
-            // Hide all child panels, then show only the first one (Inventory)
-            for (const child of contentContainer.children) {
-                child.style.display = 'none';
-            }
-            if (contentContainer.children[0]) {
-                contentContainer.children[0].style.display = 'block';
-            }
+            // Show the content container itself
+            setDisplay(contentContainer, '');
+
+            // Show only the first child panel (Inventory)
+            [...contentContainer.children].forEach((child, index) => {
+                setDisplay(child, index === 0 ? 'block' : 'none');
+            });
         }
 
         /**
@@ -29220,10 +29859,7 @@ self.onmessage = function (e) {
                         } else {
                             this._allClaimedHrids?.add(hrid);
                             for (const tile of this._claimTilesForHrid(hrid, tileMap)) {
-                                tile.classList.add('cheezasha-ct-visible');
-                                tile.style.order = String(orderCounter++);
-                                tile.dataset.cheezashaTabId = tab.id;
-                                this._setupTileDrag(tile);
+                                this._tilePlacements.set(tile, { order: orderCounter++, tabId: tab.id });
                                 sectionTiles.push(tile);
                             }
                         }
@@ -29396,11 +30032,11 @@ self.onmessage = function (e) {
         }
 
         /**
-         * Mark tiles as visible and assign sequential CSS order values,
+         * Place tiles (visible, with sequential CSS order values) in the current layout pass,
          * sorting by ask/bid value if inventory sort is active.
          * @param {HTMLElement[]} tiles
          * @param {number} startOrder
-         * @param {string} [tabId] - Tab ID to stamp on tiles (empty string for unorganized)
+         * @param {string} tabId - Tab ID to stamp on tiles (empty string for unorganized)
          * @returns {number} next available order counter
          */
         _assignTileOrders(tiles, startOrder, tabId) {
@@ -29413,12 +30049,39 @@ self.onmessage = function (e) {
             }
 
             for (const tile of tiles) {
-                tile.classList.add('cheezasha-ct-visible');
-                tile.style.order = startOrder++;
-                if (tabId !== undefined) tile.dataset.cheezashaTabId = tabId;
-                this._setupTileDrag(tile);
+                this._tilePlacements.set(tile, { order: startOrder++, tabId });
             }
             return startOrder;
+        }
+
+        /**
+         * Apply the placements collected during this layout pass, hiding every other tile.
+         * Only writes what differs from the current DOM, so an unchanged layout costs no restyle.
+         * @param {NodeList} allTiles
+         */
+        _commitTilePlacements(allTiles) {
+            for (const tile of allTiles) {
+                const placement = this._tilePlacements.get(tile);
+
+                // Check first: classList writes the class attribute even when nothing changes
+                for (const dropClass of ['cheezasha-ct-drop-before', 'cheezasha-ct-drop-after']) {
+                    if (tile.classList.contains(dropClass)) tile.classList.remove(dropClass);
+                }
+                if (tile.classList.contains('cheezasha-ct-visible') !== !!placement) {
+                    tile.classList.toggle('cheezasha-ct-visible', !!placement);
+                }
+
+                if (placement) {
+                    setStyleOrder(tile, placement.order);
+                    setDatasetValue(tile, 'cheezashaTabId', placement.tabId);
+                    this._setupTileDrag(tile);
+                } else {
+                    setStyleOrder(tile, '');
+                    if (tile.dataset.cheezashaTabId !== undefined) delete tile.dataset.cheezashaTabId;
+                    if (tile.draggable) tile.draggable = false;
+                }
+            }
+            this._tilePlacements.clear();
         }
 
         /**
@@ -29427,7 +30090,7 @@ self.onmessage = function (e) {
          * @param {HTMLElement} tile
          */
         _setupTileDrag(tile) {
-            tile.draggable = true;
+            if (!tile.draggable) tile.draggable = true;
             if (this._dragBoundTiles.has(tile)) return;
             this._dragBoundTiles.add(tile);
 
