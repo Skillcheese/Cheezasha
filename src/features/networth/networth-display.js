@@ -26,6 +26,9 @@ class NetworthHeaderDisplay {
         this.unregisterHandlers = [];
         this.isInitialized = false;
         this.networthFeature = null; // Reference to parent feature for recalculation
+        this.iconWrapper = null; // Wrapper for icon + text inside the container
+        this.textSpan = null;
+        this.hasIcon = false;
     }
 
     /**
@@ -142,44 +145,66 @@ class NetworthHeaderDisplay {
      * @param {string} value - Formatted value text
      */
     renderGoldDisplay(value) {
+        if (!this.textSpan || !this.container.contains(this.textSpan)) {
+            this.createGoldElements();
+        }
+
+        // The sprite may not be in the DOM yet on the first render, so retry until it is
+        if (!this.hasIcon) {
+            this.addGoldIcon();
+        }
+
+        const text = `Gold: ${value}`;
+        if (this.textSpan.textContent !== text) {
+            this.textSpan.textContent = text;
+        }
+    }
+
+    /**
+     * Create the wrapper and text elements inside the container
+     */
+    createGoldElements() {
         this.container.innerHTML = '';
+        this.hasIcon = false;
 
         // Create wrapper for icon + text
-        const wrapper = document.createElement('span');
-        wrapper.style.cssText = `
+        this.iconWrapper = document.createElement('span');
+        this.iconWrapper.style.cssText = `
             display: inline-flex;
             align-items: center;
             gap: 4px;
         `;
 
+        this.textSpan = document.createElement('span');
+        this.iconWrapper.appendChild(this.textSpan);
+        this.container.appendChild(this.iconWrapper);
+    }
+
+    /**
+     * Add the coin icon using the game's sprite, if it can be found
+     */
+    addGoldIcon() {
         // Get current items sprite URL from DOM
         const itemsSpriteUrl = this.getItemsSpriteUrl();
-
-        // Create SVG icon using game's sprite
-        if (itemsSpriteUrl) {
-            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            svg.setAttribute('width', '16');
-            svg.setAttribute('height', '16');
-            svg.style.cssText = `
-                vertical-align: middle;
-                fill: currentColor;
-            `;
-
-            // Create use element with external sprite reference
-            const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-            use.setAttribute('href', `${itemsSpriteUrl}#coin`);
-            svg.appendChild(use);
-
-            wrapper.appendChild(svg);
+        if (!itemsSpriteUrl) {
+            return;
         }
 
-        // Create text span
-        const textSpan = document.createElement('span');
-        textSpan.textContent = `Gold: ${value}`;
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('width', '16');
+        svg.setAttribute('height', '16');
+        svg.style.cssText = `
+            vertical-align: middle;
+            fill: currentColor;
+        `;
 
-        // Assemble
-        wrapper.appendChild(textSpan);
-        this.container.appendChild(wrapper);
+        // Create use element with external sprite reference
+        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+        use.setAttribute('href', `${itemsSpriteUrl}#coin`);
+        svg.appendChild(use);
+
+        this.iconWrapper.insertBefore(svg, this.textSpan);
+        this.hasIcon = true;
     }
 
     /**
@@ -231,6 +256,11 @@ class NetworthInventoryDisplay {
         this.currentData = null;
         this.isInitialized = false;
         this.networthFeature = null;
+        this.headline = null; // "Net Worth: X" toggle
+        this.chartBtn = null;
+        this.details = null; // Collapsible section with the full breakdown
+        this.detailsHTML = null; // HTML the details were last built from
+        this.detailsDirty = true; // True if the details don't reflect currentData yet
     }
 
     /**
@@ -281,6 +311,7 @@ class NetworthInventoryDisplay {
         }
 
         // Create container
+        this.headline = null;
         this.container = document.createElement('div');
         this.container.className = 'mwi-networth-panel';
         this.container.style.cssText = `
@@ -317,50 +348,123 @@ class NetworthInventoryDisplay {
             return;
         }
 
-        // Preserve expand/collapse states before updating
-        const expandedStates = {};
-        const sectionsToPreserve = [
-            'mwi-networth-details',
-            'mwi-current-assets-details',
-            'mwi-equipment-breakdown',
-            'mwi-inventory-breakdown',
-            'mwi-listings-breakdown',
-            'mwi-fixed-assets-details',
-            'mwi-houses-breakdown',
-            'mwi-abilities-details',
-            'mwi-equipped-abilities-breakdown',
-            'mwi-other-abilities-breakdown',
-            'mwi-ability-books-breakdown',
-            'mwi-excluded-details',
-        ];
+        if (!this.headline) {
+            this.buildPanel();
+        }
 
-        // Also preserve inventory category states
-        const inventoryCategories = Object.keys(networthData.currentAssets.inventory.byCategory || {});
-        inventoryCategories.forEach((categoryName) => {
-            const categoryId = `mwi-inventory-${categoryName.toLowerCase().replace(/\s+/g, '-')}`;
-            sectionsToPreserve.push(categoryId);
-        });
+        const chartBtnDisplay = config.getSetting('networth_historyChart') ? '' : 'none';
+        if (this.chartBtn.style.display !== chartBtnDisplay) {
+            this.chartBtn.style.display = chartBtnDisplay;
+        }
 
-        // Preserve chest item expand states
-        const byCatForState = networthData.currentAssets.inventory.byCategory || {};
-        for (const categoryData of Object.values(byCatForState)) {
-            for (const item of categoryData.items) {
-                if (item.isOpenable && item.itemHrid) {
-                    const slug = item.itemHrid.split('/').pop();
-                    sectionsToPreserve.push(`mwi-chest-${slug}-detail`);
-                }
+        this.detailsDirty = true;
+        this.updateHeadline();
+
+        // While collapsed (the default) the breakdown is only built once it is opened
+        if (this.isExpanded()) {
+            this.updateDetails();
+        }
+    }
+
+    /**
+     * Check if the breakdown is open
+     * @returns {boolean}
+     */
+    isExpanded() {
+        return this.details.style.display !== 'none';
+    }
+
+    /**
+     * Build the headline row and the empty details section
+     */
+    buildPanel() {
+        this.container.innerHTML = `
+            <div style="display: flex; align-items: center; gap: 6px;">
+                <div style="cursor: pointer; font-weight: bold; flex: 1;" id="mwi-networth-toggle"></div>
+                <span id="mwi-networth-chart-btn" title="Net Worth History Chart" style="
+                    cursor: pointer;
+                    font-size: 14px;
+                    opacity: 0.7;
+                    padding: 2px 4px;
+                    border-radius: 3px;
+                    line-height: 1;
+                ">&#x1F4C8;</span>
+                <span id="mwi-networth-exclusions-btn" title="Configure Net Worth Exclusions" style="
+                    cursor: pointer;
+                    font-size: 12px;
+                    opacity: 0.6;
+                    padding: 2px 4px;
+                    border-radius: 3px;
+                    line-height: 1;
+                ">🔧</span>
+            </div>
+            <div id="mwi-networth-details" style="display: none; margin-left: 20px;"></div>
+        `;
+
+        this.headline = this.container.querySelector('#mwi-networth-toggle');
+        this.chartBtn = this.container.querySelector('#mwi-networth-chart-btn');
+        this.details = this.container.querySelector('#mwi-networth-details');
+        this.detailsHTML = null;
+
+        this.setupListeners();
+    }
+
+    /**
+     * Update the headline text if it changed
+     */
+    updateHeadline() {
+        const total = networthFormatter(Math.round(this.currentData.totalNetworth));
+        const text = `${this.isExpanded() ? '-' : '+'} Net Worth: ${total}`;
+        if (this.headline.textContent !== text) {
+            this.headline.textContent = text;
+        }
+    }
+
+    /**
+     * Bring the details in line with currentData, keeping sections open that were open.
+     * Leaves the DOM alone if nothing visible changed.
+     */
+    updateDetails() {
+        this.detailsDirty = false;
+
+        const html = this.renderDetails(this.currentData);
+        if (html === this.detailsHTML) {
+            return;
+        }
+
+        const expandedIds = new Set();
+        for (const toggle of this.details.querySelectorAll('[id$="-toggle"]')) {
+            if (toggle.nextElementSibling.style.display !== 'none') {
+                expandedIds.add(toggle.id);
             }
         }
 
-        sectionsToPreserve.forEach((id) => {
-            const elem = this.container.querySelector(`#${id}`);
-            if (elem) {
-                expandedStates[id] = elem.style.display !== 'none';
-            }
-        });
+        this.details.innerHTML = html;
+        this.detailsHTML = html;
 
-        const totalNetworth = networthFormatter(Math.round(networthData.totalNetworth));
-        const showChartBtn = config.getSetting('networth_historyChart');
+        for (const toggle of this.details.querySelectorAll('[id$="-toggle"]')) {
+            if (expandedIds.has(toggle.id)) {
+                this.setSectionExpanded(toggle, true);
+            }
+        }
+    }
+
+    /**
+     * Expand or collapse a section. Its content is always the element right after the toggle.
+     * @param {HTMLElement} toggle - Section toggle element
+     * @param {boolean} expanded - Whether to show the section content
+     */
+    setSectionExpanded(toggle, expanded) {
+        toggle.nextElementSibling.style.display = expanded ? 'block' : 'none';
+        toggle.textContent = toggle.textContent.trim().replace(/^[+-] /, expanded ? '- ' : '+ ');
+    }
+
+    /**
+     * Render the full breakdown HTML
+     * @param {Object} networthData - Networth data from calculator
+     * @returns {string} HTML string
+     */
+    renderDetails(networthData) {
         const ca = networthData.currentAssets;
         const fa = networthData.fixedAssets;
         const excl = networthData.excluded ?? { total: 0, items: [] };
@@ -374,33 +478,7 @@ class NetworthInventoryDisplay {
         const showAbilities = fa.abilities.totalCost > 0;
         const showExcluded = excl.total > 0;
 
-        this.container.innerHTML = `
-            <div style="display: flex; align-items: center; gap: 6px;">
-                <div style="cursor: pointer; font-weight: bold; flex: 1;" id="mwi-networth-toggle">
-                    + Net Worth: ${totalNetworth}
-                </div>
-                ${
-                    showChartBtn
-                        ? `<span id="mwi-networth-chart-btn" title="Net Worth History Chart" style="
-                    cursor: pointer;
-                    font-size: 14px;
-                    opacity: 0.7;
-                    padding: 2px 4px;
-                    border-radius: 3px;
-                    line-height: 1;
-                ">&#x1F4C8;</span>`
-                        : ''
-                }
-                <span id="mwi-networth-exclusions-btn" title="Configure Net Worth Exclusions" style="
-                    cursor: pointer;
-                    font-size: 12px;
-                    opacity: 0.6;
-                    padding: 2px 4px;
-                    border-radius: 3px;
-                    line-height: 1;
-                ">🔧</span>
-            </div>
-            <div id="mwi-networth-details" style="display: none; margin-left: 20px;">
+        return `
                 ${
                     showCurrentAssets
                         ? `
@@ -537,36 +615,7 @@ class NetworthInventoryDisplay {
                 `
                         : ''
                 }
-            </div>
         `;
-
-        // Restore expand/collapse states after updating
-        sectionsToPreserve.forEach((id) => {
-            const elem = this.container.querySelector(`#${id}`);
-            if (elem && expandedStates[id]) {
-                elem.style.display = 'block';
-
-                // Derive the toggle button ID from the detail ID.
-                // Fixed sections use suffixes like -details, -breakdown, -detail → strip and append -toggle.
-                // Dynamic sections (e.g. inventory categories: mwi-inventory-loot) use id + '-toggle'.
-                let toggleId = id
-                    .replace('-details', '-toggle')
-                    .replace('-breakdown', '-toggle')
-                    .replace('-detail', '-toggle');
-                if (toggleId === id) {
-                    toggleId = id + '-toggle';
-                }
-
-                const toggleBtn = this.container.querySelector(`#${toggleId}`);
-                if (toggleBtn) {
-                    const currentText = toggleBtn.textContent;
-                    toggleBtn.textContent = currentText.replace('+ ', '- ');
-                }
-            }
-        });
-
-        // Set up event listeners for all toggles
-        this.setupToggleListeners(networthData);
     }
 
     /**
@@ -716,190 +765,74 @@ class NetworthInventoryDisplay {
     }
 
     /**
-     * Set up toggle event listeners
-     * @param {Object} networthData - Networth data
+     * Set up event listeners. Attached once per panel: the details use event delegation,
+     * so rebuilding their HTML needs no new listeners.
      */
-    setupToggleListeners(networthData) {
-        const ca = networthData.currentAssets;
-        const fa = networthData.fixedAssets;
-        const excl = networthData.excluded ?? { total: 0, items: [] };
-
+    setupListeners() {
         // Main networth toggle
-        this.setupToggle(
-            'mwi-networth-toggle',
-            'mwi-networth-details',
-            `Net Worth: ${networthFormatter(Math.round(networthData.totalNetworth))}`
-        );
+        this.headline.addEventListener('click', () => {
+            if (!this.currentData) return;
+
+            const expand = !this.isExpanded();
+            if (expand && this.detailsDirty) {
+                this.updateDetails();
+            }
+            this.details.style.display = expand ? 'block' : 'none';
+            this.updateHeadline();
+        });
 
         // Chart button
-        const chartBtn = this.container.querySelector('#mwi-networth-chart-btn');
-        if (chartBtn) {
-            chartBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                networthHistoryChart.openModal();
-            });
-            chartBtn.addEventListener('mouseenter', () => {
-                chartBtn.style.opacity = '1';
-            });
-            chartBtn.addEventListener('mouseleave', () => {
-                chartBtn.style.opacity = '0.7';
-            });
-        }
+        this.chartBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            networthHistoryChart.openModal();
+        });
+        this.setupHoverOpacity(this.chartBtn, '0.7');
 
         // Exclusions button
         const exclusionsBtn = this.container.querySelector('#mwi-networth-exclusions-btn');
-        if (exclusionsBtn) {
-            exclusionsBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                networthExclusionPopup.open(networthData, () => {
-                    if (this.networthFeature) this.networthFeature.recalculate();
-                });
+        exclusionsBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            networthExclusionPopup.open(this.currentData, () => {
+                if (this.networthFeature) this.networthFeature.recalculate();
             });
-            exclusionsBtn.addEventListener('mouseenter', () => {
-                exclusionsBtn.style.opacity = '1';
-            });
-            exclusionsBtn.addEventListener('mouseleave', () => {
-                exclusionsBtn.style.opacity = '0.6';
-            });
-        }
+        });
+        this.setupHoverOpacity(exclusionsBtn, '0.6');
 
-        // Current assets toggle
-        if (ca.total > 0) {
-            this.setupToggle(
-                'mwi-current-assets-toggle',
-                'mwi-current-assets-details',
-                `Current Assets: ${networthFormatter(Math.round(ca.total))}`
-            );
-        }
-
-        // Equipment toggle
-        if (ca.equipped.value > 0) {
-            this.setupToggle(
-                'mwi-equipment-toggle',
-                'mwi-equipment-breakdown',
-                `Equipment value: ${networthFormatter(Math.round(ca.equipped.value))}`
-            );
-        }
-
-        // Inventory toggle
-        if (ca.inventory.value > 0) {
-            this.setupToggle(
-                'mwi-inventory-toggle',
-                'mwi-inventory-breakdown',
-                `Inventory value: ${networthFormatter(Math.round(ca.inventory.value))}`
-            );
-
-            // Inventory category toggles
-            Object.entries(ca.inventory.byCategory || {}).forEach(([categoryName, categoryData]) => {
-                const categoryId = `mwi-inventory-${categoryName.toLowerCase().replace(/\s+/g, '-')}`;
-                const categoryToggleId = `${categoryId}-toggle`;
-                this.setupToggle(
-                    categoryToggleId,
-                    categoryId,
-                    `${categoryName}: ${networthFormatter(Math.round(categoryData.totalValue))}`
-                );
-            });
-
-            // Per-chest item toggles (openable items)
-            for (const categoryData of Object.values(ca.inventory.byCategory || {})) {
-                for (const item of categoryData.items) {
-                    if (item.isOpenable && item.itemHrid) {
-                        const slug = item.itemHrid.split('/').pop();
-                        this.setupToggle(
-                            `mwi-chest-${slug}-toggle`,
-                            `mwi-chest-${slug}-detail`,
-                            `${item.name} x${formatKMB(item.count)}: ${networthFormatter(Math.round(item.value))}`
-                        );
-                    }
-                }
+        // Section toggles and ✕ remove buttons on excluded rows
+        this.details.addEventListener('click', async (e) => {
+            const removeBtn = e.target.closest('.mwi-excluded-remove');
+            if (removeBtn) {
+                await removeExclusion(removeBtn.dataset.type, removeBtn.dataset.value);
+                if (this.networthFeature) this.networthFeature.recalculate();
+                return;
             }
-        }
 
-        // Market Listings toggle
-        if (ca.listings.value > 0) {
-            this.setupToggle(
-                'mwi-listings-toggle',
-                'mwi-listings-breakdown',
-                `Market listings: ${networthFormatter(Math.round(ca.listings.value))}`
-            );
-        }
-
-        // Fixed assets toggle
-        if (fa.total > 0) {
-            this.setupToggle(
-                'mwi-fixed-assets-toggle',
-                'mwi-fixed-assets-details',
-                `Fixed Assets: ${networthFormatter(Math.round(fa.total))}`
-            );
-        }
-
-        // Houses toggle
-        if (fa.houses.totalCost > 0) {
-            this.setupToggle(
-                'mwi-houses-toggle',
-                'mwi-houses-breakdown',
-                `Houses: ${networthFormatter(Math.round(fa.houses.totalCost))}`
-            );
-        }
-
-        // Abilities toggle
-        if (fa.abilities.totalCost > 0) {
-            this.setupToggle(
-                'mwi-abilities-toggle',
-                'mwi-abilities-details',
-                `Abilities: ${networthFormatter(Math.round(fa.abilities.totalCost))}`
-            );
-
-            // Equipped abilities toggle
-            this.setupToggle(
-                'mwi-equipped-abilities-toggle',
-                'mwi-equipped-abilities-breakdown',
-                `Equipped (${fa.abilities.equippedBreakdown.length}): ${networthFormatter(Math.round(fa.abilities.equippedCost))}`
-            );
-
-            // Other abilities toggle (if exists)
-            if (fa.abilities.otherBreakdown.length > 0) {
-                this.setupToggle(
-                    'mwi-other-abilities-toggle',
-                    'mwi-other-abilities-breakdown',
-                    `Other Abilities: ${networthFormatter(Math.round(fa.abilities.totalCost - fa.abilities.equippedCost))}`
-                );
+            const toggle = e.target.closest('[id$="-toggle"]');
+            if (toggle && this.details.contains(toggle)) {
+                this.setSectionExpanded(toggle, toggle.nextElementSibling.style.display === 'none');
             }
-        }
+        });
 
-        // Ability books toggle (if exists)
-        if (fa.abilityBooks.breakdown.length > 0) {
-            this.setupToggle(
-                'mwi-ability-books-toggle',
-                'mwi-ability-books-breakdown',
-                `Ability Books: ${networthFormatter(Math.round(fa.abilityBooks.totalCost))}`
-            );
-        }
+        const setRemoveBtnColor = (e, color) => {
+            const removeBtn = e.target.closest('.mwi-excluded-remove');
+            if (removeBtn) removeBtn.style.color = color;
+        };
+        this.details.addEventListener('mouseover', (e) => setRemoveBtnColor(e, 'rgba(255,100,100,1)'));
+        this.details.addEventListener('mouseout', (e) => setRemoveBtnColor(e, 'rgba(255,100,100,0.7)'));
+    }
 
-        // Excluded toggle
-        if (excl.total > 0) {
-            this.setupToggle(
-                'mwi-excluded-toggle',
-                'mwi-excluded-details',
-                `Excluded: ${networthFormatter(Math.round(excl.total))}`
-            );
-
-            // ✕ remove buttons on excluded rows
-            this.container.querySelectorAll('.mwi-excluded-remove').forEach((btn) => {
-                btn.addEventListener('mouseenter', () => {
-                    btn.style.color = 'rgba(255,100,100,1)';
-                });
-                btn.addEventListener('mouseleave', () => {
-                    btn.style.color = 'rgba(255,100,100,0.7)';
-                });
-                btn.addEventListener('click', async () => {
-                    const type = btn.dataset.type;
-                    const value = btn.dataset.value;
-                    await removeExclusion(type, value);
-                    if (this.networthFeature) this.networthFeature.recalculate();
-                });
-            });
-        }
+    /**
+     * Make a button fully opaque while hovered
+     * @param {HTMLElement} button - Button element
+     * @param {string} restingOpacity - Opacity when not hovered
+     */
+    setupHoverOpacity(button, restingOpacity) {
+        button.addEventListener('mouseenter', () => {
+            button.style.opacity = '1';
+        });
+        button.addEventListener('mouseleave', () => {
+            button.style.opacity = restingOpacity;
+        });
     }
 
     /**
@@ -966,25 +899,6 @@ class NetworthInventoryDisplay {
     }
 
     /**
-     * Set up a single toggle button
-     * @param {string} toggleId - Toggle button element ID
-     * @param {string} detailsId - Details element ID
-     * @param {string} label - Label text (without +/- prefix)
-     */
-    setupToggle(toggleId, detailsId, label) {
-        const toggleBtn = this.container.querySelector(`#${toggleId}`);
-        const details = this.container.querySelector(`#${detailsId}`);
-
-        if (!toggleBtn || !details) return;
-
-        toggleBtn.addEventListener('click', () => {
-            const isCollapsed = details.style.display === 'none';
-            details.style.display = isCollapsed ? 'block' : 'none';
-            toggleBtn.textContent = (isCollapsed ? '- ' : '+ ') + label;
-        });
-    }
-
-    /**
      * Refresh colors on existing panel
      */
     refresh() {
@@ -1008,6 +922,7 @@ class NetworthInventoryDisplay {
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
         this.currentData = null;
+        this.headline = null;
         this.isInitialized = false;
     }
 }

@@ -29,6 +29,7 @@ class CombatScore {
         this.isInitialized = false;
         this.profileSharedHandler = null; // Store handler reference for cleanup
         this.timerRegistry = createTimerRegistry();
+        this.overviewTab = null; // Open profile's overview tab, cached by isProfileOpen()
     }
 
     /**
@@ -906,6 +907,23 @@ class CombatScore {
     }
 
     /**
+     * Check if the profile a panel belongs to is still open. Runs on every DOM change while a
+     * panel is shown, so it only searches the document when the known overview tab is gone.
+     * @param {Element} modal - Modal container element
+     * @returns {boolean} True if still open
+     */
+    isProfileOpen(modal) {
+        if (!modal.isConnected) {
+            this.overviewTab = null;
+            return false;
+        }
+        if (!this.overviewTab?.isConnected) {
+            this.overviewTab = document.querySelector('div.SharableProfile_overviewTab__W4dCV');
+        }
+        return this.overviewTab !== null;
+    }
+
+    /**
      * Set up cleanup observer for abilities panel
      * @param {Element} panel - Abilities panel element
      * @param {Element} modal - Modal container element
@@ -920,10 +938,7 @@ class CombatScore {
         const cleanupObserver = createMutationWatcher(
             document.body,
             () => {
-                if (
-                    !document.body.contains(modal) ||
-                    !document.querySelector('div.SharableProfile_overviewTab__W4dCV')
-                ) {
+                if (!this.isProfileOpen(modal)) {
                     panel.remove();
                     this.currentAbilitiesPanel = null;
                     cleanupObserver();
@@ -951,10 +966,7 @@ class CombatScore {
         const cleanupObserver = createMutationWatcher(
             document.body,
             () => {
-                if (
-                    !document.body.contains(modal) ||
-                    !document.querySelector('div.SharableProfile_overviewTab__W4dCV')
-                ) {
+                if (!this.isProfileOpen(modal)) {
                     panel.remove();
                     this.currentPanel = null;
                     cleanupObserver();

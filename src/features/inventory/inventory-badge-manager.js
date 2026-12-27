@@ -11,12 +11,14 @@ import dataManager from '../../core/data-manager.js';
 import { calculateEnhancementPath } from '../enhancement/tooltip-enhancement.js';
 import { getEnhancingParams } from '../../utils/enhancement-config.js';
 import networthCache from '../networth/networth-cache.js';
+import { getAnyOutputActions } from '../networth/action-output-maps.js';
 import expectedValueCalculator from '../market/expected-value-calculator.js';
 import { getItemPrice } from '../../utils/market-data.js';
 import { parseItemCount } from '../../utils/number-parser.js';
 import { MARKET_TAX, COWBELL_BAG_HRID, COWBELL_BAG_TAX } from '../../utils/profit-constants.js';
 import { DUNGEON_CHEST_CHEST_KEYS } from '../combat-stats/combat-stats-calculator.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
+import { setDatasetValue } from './dom-write-helpers.js';
 
 /**
  * InventoryBadgeManager class manages all inventory item badges from multiple features
@@ -139,7 +141,8 @@ class InventoryBadgeManager {
      * Render all badges on all items from all providers
      */
     async renderAllBadges() {
-        if (!this.currentInventoryElem) return;
+        // Nothing to render while the inventory is closed
+        if (!this.currentInventoryElem?.isConnected) return;
 
         // Cooldown check for renderAllBadges
         const now = Date.now();
@@ -195,7 +198,7 @@ class InventoryBadgeManager {
      * Calculate prices for all items in inventory
      */
     async calculatePricesForAllItems() {
-        if (!this.currentInventoryElem) return;
+        if (!this.currentInventoryElem?.isConnected) return;
 
         // Prevent recursive calls
         if (this.isCalculating) {
@@ -240,13 +243,34 @@ class InventoryBadgeManager {
             }
         }
 
+        // OPTIMIZATION: Pre-fetch all market prices once for every category
+        const priceCache = inventory ? this.getInventoryPrices(inventory) : null;
+
         // Process each category
         for (const categoryDiv of inventoryElem.children) {
             const itemElems = categoryDiv.querySelectorAll('[class*="Item_itemContainer"]');
-            await this.calculateItemPrices(itemElems, inventory, inventoryLookup);
+            await this.calculateItemPrices(itemElems, inventory, inventoryLookup, priceCache);
         }
 
         this.isCalculating = false;
+    }
+
+    /**
+     * Fetch market prices for everything in the inventory in one batch
+     * @param {Array} inventory - Inventory data
+     * @returns {Map<string, Object>} Map of "hrid:level" -> { ask, bid }
+     */
+    getInventoryPrices(inventory) {
+        const itemsToPrice = [];
+        for (const item of inventory) {
+            if (item.itemLocationHrid === '/item_locations/inventory') {
+                itemsToPrice.push({
+                    itemHrid: item.itemHrid,
+                    enhancementLevel: item.enhancementLevel || 0,
+                });
+            }
+        }
+        return marketAPI.getPricesBatch(itemsToPrice);
     }
 
     /**
@@ -254,8 +278,9 @@ class InventoryBadgeManager {
      * @param {NodeList} itemElems - Item elements
      * @param {Array} cachedInventory - Optional cached inventory data
      * @param {Map} cachedInventoryLookup - Optional cached inventory lookup map
+     * @param {Map} cachedPrices - Optional prices from getInventoryPrices()
      */
-    async calculateItemPrices(itemElems, cachedInventory = null, cachedInventoryLookup = null) {
+    async calculateItemPrices(itemElems, cachedInventory = null, cachedInventoryLookup = null, cachedPrices = null) {
         const gameData = dataManager.getInitClientData();
         if (!gameData) {
             console.warn('[InventoryBadgeManager] Game data not available yet');
@@ -284,17 +309,7 @@ class InventoryBadgeManager {
             }
         }
 
-        // OPTIMIZATION: Pre-fetch all market prices in one batch
-        const itemsToPrice = [];
-        for (const item of inventory) {
-            if (item.itemLocationHrid === '/item_locations/inventory') {
-                itemsToPrice.push({
-                    itemHrid: item.itemHrid,
-                    enhancementLevel: item.enhancementLevel || 0,
-                });
-            }
-        }
-        const priceCache = marketAPI.getPricesBatch(itemsToPrice);
+        const priceCache = cachedPrices || this.getInventoryPrices(inventory);
 
         // Get settings for high enhancement cost mode. The expensive
         // calculateEnhancementPath path only runs when the Net Worth feature
@@ -334,10 +349,10 @@ class InventoryBadgeManager {
 
             // Skip actual currency items
             if (currencyHrids.has(itemHrid)) {
-                itemElem.dataset.askPrice = 0;
-                itemElem.dataset.bidPrice = 0;
-                itemElem.dataset.askValue = 0;
-                itemElem.dataset.bidValue = 0;
+                setDatasetValue(itemElem, 'askPrice', 0);
+                setDatasetValue(itemElem, 'bidPrice', 0);
+                setDatasetValue(itemElem, 'askValue', 0);
+                setDatasetValue(itemElem, 'bidValue', 0);
                 continue;
             }
 
@@ -359,16 +374,16 @@ class InventoryBadgeManager {
 
                 if (isCharm && sellPrice) {
                     // Use sell price for trainee charms
-                    itemElem.dataset.askPrice = sellPrice;
-                    itemElem.dataset.bidPrice = sellPrice;
-                    itemElem.dataset.askValue = sellPrice * itemCount;
-                    itemElem.dataset.bidValue = sellPrice * itemCount;
+                    setDatasetValue(itemElem, 'askPrice', sellPrice);
+                    setDatasetValue(itemElem, 'bidPrice', sellPrice);
+                    setDatasetValue(itemElem, 'askValue', sellPrice * itemCount);
+                    setDatasetValue(itemElem, 'bidValue', sellPrice * itemCount);
                 } else {
                     // Other trainee items (weapons/armor) remain at 0
-                    itemElem.dataset.askPrice = 0;
-                    itemElem.dataset.bidPrice = 0;
-                    itemElem.dataset.askValue = 0;
-                    itemElem.dataset.bidValue = 0;
+                    setDatasetValue(itemElem, 'askPrice', 0);
+                    setDatasetValue(itemElem, 'bidPrice', 0);
+                    setDatasetValue(itemElem, 'askValue', 0);
+                    setDatasetValue(itemElem, 'bidValue', 0);
                 }
                 continue;
             }
@@ -387,10 +402,10 @@ class InventoryBadgeManager {
                         netValue -= keyPrice;
                     }
 
-                    itemElem.dataset.askPrice = netValue;
-                    itemElem.dataset.bidPrice = netValue;
-                    itemElem.dataset.askValue = netValue * itemCount;
-                    itemElem.dataset.bidValue = netValue * itemCount;
+                    setDatasetValue(itemElem, 'askPrice', netValue);
+                    setDatasetValue(itemElem, 'bidPrice', netValue);
+                    setDatasetValue(itemElem, 'askValue', netValue * itemCount);
+                    setDatasetValue(itemElem, 'bidValue', netValue * itemCount);
                     continue;
                 }
             }
@@ -511,12 +526,12 @@ class InventoryBadgeManager {
             }
 
             // Store per-item prices (for badge display)
-            itemElem.dataset.askPrice = askPrice;
-            itemElem.dataset.bidPrice = bidPrice;
+            setDatasetValue(itemElem, 'askPrice', askPrice);
+            setDatasetValue(itemElem, 'bidPrice', bidPrice);
 
             // Store stack totals (for sorting and stack value badges)
-            itemElem.dataset.askValue = askPrice * itemCount;
-            itemElem.dataset.bidValue = bidPrice * itemCount;
+            setDatasetValue(itemElem, 'askValue', askPrice * itemCount);
+            setDatasetValue(itemElem, 'bidValue', bidPrice * itemCount);
         }
     }
 
@@ -530,41 +545,31 @@ class InventoryBadgeManager {
         if (!gameData) return 0;
 
         // Find the action that produces this item
-        for (const action of Object.values(gameData.actionDetailMap || {})) {
-            if (action.outputItems) {
-                for (const output of action.outputItems) {
-                    if (output.itemHrid === itemHrid) {
-                        // Found the crafting action, calculate material costs
-                        let inputCost = 0;
+        const produced = getAnyOutputActions(gameData.actionDetailMap).get(itemHrid);
+        if (!produced) return 0;
 
-                        // Add input items
-                        if (action.inputItems && action.inputItems.length > 0) {
-                            for (const input of action.inputItems) {
-                                const inputPrice = getItemPrice(input.itemHrid, { mode: 'ask' }) || 0;
-                                inputCost += inputPrice * input.count;
-                            }
-                        }
+        const { action, outputCount } = produced;
+        let inputCost = 0;
 
-                        // Apply Artisan Tea reduction (0.9x) to input materials
-                        inputCost *= 0.9;
-
-                        // Add upgrade item cost (not affected by Artisan Tea)
-                        let upgradeCost = 0;
-                        if (action.upgradeItemHrid) {
-                            const upgradePrice = getItemPrice(action.upgradeItemHrid, { mode: 'ask' }) || 0;
-                            upgradeCost = upgradePrice;
-                        }
-
-                        const totalCost = inputCost + upgradeCost;
-
-                        // Divide by output count to get per-item cost
-                        return totalCost / (output.count || 1);
-                    }
-                }
+        // Add input items
+        if (action.inputItems && action.inputItems.length > 0) {
+            for (const input of action.inputItems) {
+                const inputPrice = getItemPrice(input.itemHrid, { mode: 'ask' }) || 0;
+                inputCost += inputPrice * input.count;
             }
         }
 
-        return 0;
+        // Apply Artisan Tea reduction (0.9x) to input materials
+        inputCost *= 0.9;
+
+        // Add upgrade item cost (not affected by Artisan Tea)
+        let upgradeCost = 0;
+        if (action.upgradeItemHrid) {
+            upgradeCost = getItemPrice(action.upgradeItemHrid, { mode: 'ask' }) || 0;
+        }
+
+        // Divide by output count to get per-item cost
+        return (inputCost + upgradeCost) / outputCount;
     }
 
     /**

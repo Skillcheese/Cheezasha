@@ -13,6 +13,7 @@ import { getItemPrice } from '../../utils/market-data.js';
 import assetManifest from '../../utils/asset-manifest.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { navigateToMarketplace } from '../../utils/marketplace-tabs.js';
+import { createCoalescedCallback } from '../../utils/timer-registry.js';
 
 const ALCHEMY_TYPES = ['coinify', 'decompose', 'transmute'];
 
@@ -147,16 +148,20 @@ class AlchemyBestItems {
 
         // Watch for DOM changes that recreate the tablist
         if (!this.tabWatcher) {
-            this.tabWatcher = createMutationWatcher(
-                document.body,
-                () => {
-                    if (this.alchemyTab && !document.body.contains(this.alchemyTab)) {
-                        this.alchemyTab = null;
-                    }
-                    ensureTabExists();
-                },
-                { childList: true, subtree: true }
-            );
+            const tabCheck = createCoalescedCallback(() => {
+                if (this.alchemyTab && !document.body.contains(this.alchemyTab)) {
+                    this.alchemyTab = null;
+                }
+                ensureTabExists();
+            });
+            const unwatch = createMutationWatcher(document.body, tabCheck.schedule, {
+                childList: true,
+                subtree: true,
+            });
+            this.tabWatcher = () => {
+                unwatch();
+                tabCheck.cancel();
+            };
         }
 
         ensureTabExists();

@@ -7,6 +7,7 @@ import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import taskPanelWatcher from '../tasks/task-panel-watcher.js';
+import { coalesce } from './coalesce.js';
 
 // Compiled regex pattern (created once, reused for performance)
 const REGEX_COMBAT_TASK = /(?:Kill|Defeat)\s*-\s*(.+)$/;
@@ -82,8 +83,11 @@ class ZoneIndices {
         const unregisterFns = [];
 
         if (this.taskMapIndexEnabled) {
-            unregisterFns.push(taskPanelWatcher.onTaskListChange(() => this.addTaskIndices()));
-            unregisterFns.push(taskPanelWatcher.onTaskNodeAdded(() => this.addTaskIndices()));
+            // One pass covers all task cards, but the watcher calls back for each of them
+            const refreshTaskIndices = coalesce(() => this.addTaskIndices());
+            unregisterFns.push(taskPanelWatcher.onTaskListChange(refreshTaskIndices));
+            unregisterFns.push(taskPanelWatcher.onTaskNodeAdded(refreshTaskIndices));
+            unregisterFns.push(refreshTaskIndices.cancel);
         }
 
         if (this.mapIndexEnabled) {

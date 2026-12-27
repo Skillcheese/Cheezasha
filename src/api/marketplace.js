@@ -26,6 +26,7 @@ class MarketAPI {
         // Current market data
         this.marketData = null;
         this.lastFetchTimestamp = null;
+        this.cacheTimestamp = null; // When marketData was cached (ms), mirrors CACHE_KEY_TIMESTAMP
         this.errorLog = [];
 
         // Price patches from order book data (fresher than API)
@@ -44,9 +45,16 @@ class MarketAPI {
     async fetch(forceFetch = false) {
         // Check cache first (unless force fetch)
         if (!forceFetch) {
+            // Data in memory is still valid: nothing changed, so no storage read and no notification
+            if (this.marketData && this.isCacheFresh(this.cacheTimestamp)) {
+                networkAlert.hide();
+                return this.marketData;
+            }
+
             const cached = await this.getCachedData();
             if (cached) {
                 this.marketData = cached.data;
+                this.cacheTimestamp = cached.cachedAt;
                 // API timestamp is in seconds, convert to milliseconds for comparison with Date.now()
                 this.lastFetchTimestamp = cached.timestamp * 1000;
                 // Load patches from storage
@@ -145,28 +153,34 @@ class MarketAPI {
 
     /**
      * Get cached data if valid
-     * @returns {Promise<Object|null>} { data, timestamp } or null if invalid/expired
+     * @returns {Promise<Object|null>} { data, timestamp, cachedAt } or null if invalid/expired
      */
     async getCachedData() {
+        // Check the small timestamp first so an expired cache never loads the full market JSON
         const cachedTimestamp = await storage.get(this.CACHE_KEY_TIMESTAMP, 'settings', null);
-        const cachedData = await storage.getJSON(this.CACHE_KEY_DATA, 'settings', null);
-
-        if (!cachedTimestamp || !cachedData) {
+        if (!this.isCacheFresh(cachedTimestamp)) {
             return null;
         }
 
-        // Check if cache is still valid
-        const now = Date.now();
-        const age = now - cachedTimestamp;
-
-        if (age > this.CACHE_DURATION) {
+        const cachedData = await storage.getJSON(this.CACHE_KEY_DATA, 'settings', null);
+        if (!cachedData) {
             return null;
         }
 
         return {
             data: cachedData.marketData,
             timestamp: cachedData.timestamp,
+            cachedAt: cachedTimestamp,
         };
+    }
+
+    /**
+     * Check if data cached at the given time is still within the cache duration
+     * @param {number|null} cachedAt - Cache time in milliseconds
+     * @returns {boolean} True if still valid
+     */
+    isCacheFresh(cachedAt) {
+        return !!cachedAt && Date.now() - cachedAt <= this.CACHE_DURATION;
     }
 
     /**
@@ -174,8 +188,9 @@ class MarketAPI {
      * @param {Object} data - API response to cache
      */
     cacheData(data) {
+        this.cacheTimestamp = Date.now();
         storage.setJSON(this.CACHE_KEY_DATA, data, 'settings');
-        storage.set(this.CACHE_KEY_TIMESTAMP, Date.now(), 'settings');
+        storage.set(this.CACHE_KEY_TIMESTAMP, this.cacheTimestamp, 'settings');
     }
 
     /**
@@ -335,13 +350,22 @@ class MarketAPI {
      * @param {number|null} bid - Top bid price (null if no bids)
      */
     updatePrice(itemHrid, enhancementLevel, ask, bid) {
-        const key = `${itemHrid}:${enhancementLevel}`;
+        this.updatePrices([{ itemHrid, enhancementLevel, ask, bid }]);
+    }
 
-        this.pricePatchs[key] = {
-            a: ask,
-            b: bid,
-            timestamp: Date.now(),
-        };
+    /**
+     * Update several prices from order book data, saving and notifying only once
+     * @param {Array<{itemHrid: string, enhancementLevel: number, ask: number|null, bid: number|null}>} updates
+     */
+    updatePrices(updates) {
+        if (updates.length === 0) {
+            return;
+        }
+
+        const timestamp = Date.now();
+        for (const { itemHrid, enhancementLevel, ask, bid } of updates) {
+            this.pricePatchs[`${itemHrid}:${enhancementLevel}`] = { a: ask, b: bid, timestamp };
+        }
 
         // Save patches to storage (debounced via storage module)
         this.savePatches();
@@ -433,6 +457,7 @@ class MarketAPI {
         // Clear in-memory state
         this.marketData = null;
         this.lastFetchTimestamp = null;
+        this.cacheTimestamp = null;
 
         // Force fresh fetch
         return await this.fetch(true);

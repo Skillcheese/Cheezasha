@@ -82,17 +82,34 @@ class CombatSimulator {
      * @param {number} duration
      */
     _applyResistanceRatioBuff(unit, key, ratioBoost, duration) {
-        const buffs = ARMOR_AND_RESISTANCE_TYPES.map((type) => {
-            const buff = this._getPooledBuff(unit, `${key}_${type}`);
-            buff.uniqueHrid = `/buff_uniques/${key}_${type}`;
-            buff.typeHrid = `/buff_types/${type}`;
+        const buffs = this._getResistanceBuffs(unit, key);
+        const isRefresh =
+            !unit.statsDirty &&
+            buffs[0].ratioBoost === ratioBoost &&
+            buffs.every((buff) => unit.combatBuffs.get(buff.uniqueHrid) === buff);
+        for (const buff of buffs) {
             buff.ratioBoost = ratioBoost;
-            buff.flatBoost = 0;
             buff.duration = duration;
-            return buff;
-        });
-        unit.addBuffs(buffs, this.simulationTime);
+            buff.startTime = this.simulationTime;
+        }
+        // Refreshing an identical buff only moves its expiry, so stats can stay as they are
+        if (!isRefresh) {
+            unit.addBuffs(buffs, this.simulationTime);
+        }
         this.eventQueue.addEvent(new CheckBuffExpirationEvent(this.simulationTime + duration, unit));
+    }
+
+    _getResistanceBuffs(unit, key) {
+        const pool = this._getPooledBuff(unit, key);
+        if (!pool.resistanceBuffs) {
+            pool.resistanceBuffs = ARMOR_AND_RESISTANCE_TYPES.map((type) => ({
+                uniqueHrid: `/buff_uniques/${key}_${type}`,
+                typeHrid: `/buff_types/${type}`,
+                ratioBoost: 0,
+                flatBoost: 0,
+            }));
+        }
+        return pool.resistanceBuffs;
     }
 
     /**
@@ -101,7 +118,7 @@ class CombatSimulator {
      * @param {Object} defender
      */
     _processOnAttacked(attacker, defender) {
-        const expose = Object.values(defender.combatBuffs).find((buff) => buff.typeHrid === '/buff_types/expose');
+        const expose = defender.exposeBuff;
         if (expose && attacker.combatDetails.currentHitpoints > 0) {
             const reduction = (expose.ratioBoost * Math.max(0, defender.getOverallResistance())) / 100;
             this._applyResistanceRatioBuff(
@@ -911,37 +928,18 @@ class CombatSimulator {
             enemies = this.players;
         }
 
-        let usedAbility = false;
-        let skipNextAbility = false;
+        // Use the first ability whose triggers are met; running out of mana for it means auto-attacking
+        for (const ability of source.abilities) {
+            if (!ability || !ability.shouldTrigger(this.simulationTime, source, target, friendlies, enemies)) {
+                continue;
+            }
+            if (!this.canUseAbility(source, ability, true)) {
+                break;
+            }
 
-        source.abilities
-            .filter((ability) => ability != null)
-            .forEach((ability) => {
-                if (
-                    !usedAbility &&
-                    !skipNextAbility &&
-                    ability.shouldTrigger(this.simulationTime, source, target, friendlies, enemies)
-                ) {
-                    if (!this.canUseAbility(source, ability, true)) {
-                        skipNextAbility = true;
-                    }
-
-                    if (!skipNextAbility) {
-                        let castDuration = ability.castDuration;
-                        castDuration /= 1 + source.combatDetails.combatStats.castSpeed;
-                        const abilityCastEndEvent = new AbilityCastEndEvent(
-                            this.simulationTime + castDuration,
-                            source,
-                            ability
-                        );
-                        this.eventQueue.addEvent(abilityCastEndEvent);
-                        source.isCharging = ability.isCharged;
-                        usedAbility = true;
-                    }
-                }
-            });
-
-        if (usedAbility) {
+            const castDuration = ability.castDuration / (1 + source.combatDetails.combatStats.castSpeed);
+            this.eventQueue.addEvent(new AbilityCastEndEvent(this.simulationTime + castDuration, source, ability));
+            source.isCharging = ability.isCharged;
             source.isOutOfMana = false;
             return;
         }
@@ -1007,8 +1005,11 @@ class CombatSimulator {
         event.target.combatDetails.currentHitpoints -= damage;
         this.simResult.addAttack(event.sourceRef, event.target, 'damageOverTime', damage);
 
-        const log = this.buildCombatLog('', 'damageOverTime', event.target, damage);
-        this.addToWipeLogs(log);
+        // Wipe logs are only ever reported for dungeons
+        if (this.zone.isDungeon) {
+            const log = this.buildCombatLog('', 'damageOverTime', event.target, damage);
+            this.addToWipeLogs(log);
+        }
 
         if (event.currentTick < event.totalTicks) {
             const damageOverTimeTickEvent = new DamageOverTimeEvent(
@@ -1170,6 +1171,9 @@ class CombatSimulator {
         this.eventQueue.addEvent(enrageTickEvent);
     }
 
+    /**
+     * Use food and drinks whose triggers are met. Only players carry consumables.
+     */
     checkTriggers() {
         let triggeredSomething;
 
@@ -1180,16 +1184,6 @@ class CombatSimulator {
                 if (player.combatDetails.currentHitpoints > 0) {
                     if (this.checkTriggersForUnit(player, this.players, this.enemies)) {
                         triggeredSomething = true;
-                    }
-                }
-            }
-
-            if (this.enemies) {
-                for (const enemy of this.enemies) {
-                    if (enemy.combatDetails.currentHitpoints > 0) {
-                        if (this.checkTriggersForUnit(enemy, this.enemies, this.players)) {
-                            triggeredSomething = true;
-                        }
                     }
                 }
             }
@@ -1232,9 +1226,9 @@ class CombatSimulator {
 
         consumable.lastUsed = this.simulationTime;
         let consumeCooldown = consumable.cooldownDuration;
-        if (source.combatDetails.combatStats.drinkConcentration > 0 && consumable.catagoryHrid.includes('drink')) {
+        if (source.combatDetails.combatStats.drinkConcentration > 0 && consumable.isDrink) {
             consumeCooldown = consumeCooldown / (1 + source.combatDetails.combatStats.drinkConcentration);
-        } else if (source.combatDetails.combatStats.foodHaste > 0 && consumable.catagoryHrid.includes('food')) {
+        } else if (source.combatDetails.combatStats.foodHaste > 0 && consumable.isFood) {
             consumeCooldown = consumeCooldown / (1 + source.combatDetails.combatStats.foodHaste);
         }
         const cooldownReadyEvent = new CooldownReadyEvent(this.simulationTime + consumeCooldown);
@@ -1269,19 +1263,23 @@ class CombatSimulator {
             this.eventQueue.addEvent(consumableTickEvent);
         }
 
+        const appliedBuffs = [];
         for (const buff of consumable.buffs) {
             const currentBuff = { ...buff };
-            if (source.combatDetails.combatStats.drinkConcentration > 0 && consumable.catagoryHrid.includes('drink')) {
+            if (source.combatDetails.combatStats.drinkConcentration > 0 && consumable.isDrink) {
                 currentBuff.ratioBoost *= 1 + source.combatDetails.combatStats.drinkConcentration;
                 currentBuff.flatBoost *= 1 + source.combatDetails.combatStats.drinkConcentration;
                 currentBuff.duration = currentBuff.duration / (1 + source.combatDetails.combatStats.drinkConcentration);
             }
-            source.addBuff(currentBuff, this.simulationTime);
+            appliedBuffs.push(currentBuff);
             const checkBuffExpirationEvent = new CheckBuffExpirationEvent(
                 this.simulationTime + currentBuff.duration,
                 source
             );
             this.eventQueue.addEvent(checkBuffExpirationEvent);
+        }
+        if (appliedBuffs.length > 0) {
+            source.addBuffs(appliedBuffs, this.simulationTime);
         }
 
         return true;
@@ -1445,15 +1443,19 @@ class CombatSimulator {
             throw new Error('Unsupported target type for buff ability effect: ' + ability.hrid);
         }
 
+        const appliedBuffs = [];
         for (const abilityBuff of abilityEffect.buffs) {
             let buff = abilityBuff;
             if (buff.isPerDamageDealt) {
                 if (this._castDamageDealt <= 0) continue;
                 buff = { ...buff, flatBoost: buff.flatBoost * this._castDamageDealt };
             }
-            source.addBuff(buff, this.simulationTime);
+            appliedBuffs.push(buff);
             const checkBuffExpirationEvent = new CheckBuffExpirationEvent(this.simulationTime + buff.duration, source);
             this.eventQueue.addEvent(checkBuffExpirationEvent);
+        }
+        if (appliedBuffs.length > 0) {
+            source.addBuffs(appliedBuffs, this.simulationTime);
         }
     }
 
@@ -1574,8 +1576,8 @@ class CombatSimulator {
                 }
 
                 if (attackResult.didHit && abilityEffect.buffs) {
+                    target.addBuffs(abilityEffect.buffs, this.simulationTime);
                     for (const buff of abilityEffect.buffs) {
-                        target.addBuff(buff, this.simulationTime);
                         const checkBuffExpirationEvent = new CheckBuffExpirationEvent(
                             this.simulationTime + buff.duration,
                             target

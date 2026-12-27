@@ -197,4 +197,31 @@ describe('Storage write durability (TLA-007)', () => {
         expect(results[results.length - 1]).toBe(true);
         expect(goodDb._store['c']).toBe('v3');
     });
+
+    test('setThrottled saves the latest value once per interval, however often it is called', async () => {
+        const s = await makeStorage();
+        const db = makeFakeDb(false);
+        s.db = db;
+        const save = vi.spyOn(s, '_saveToIndexedDB');
+
+        for (let second = 1; second <= 120; second++) {
+            s.setThrottled('xp', second, 'xpHistory', 60000);
+            await vi.advanceTimersByTimeAsync(1000);
+        }
+
+        expect(save.mock.calls.map((call) => call[1])).toEqual([60, 120]);
+        expect(db._store['xp']).toBe(120);
+    });
+
+    test('flushAll saves a throttled value early', async () => {
+        const s = await makeStorage();
+        const db = makeFakeDb(false);
+        s.db = db;
+
+        s.setThrottled('xp', 'latest', 'xpHistory', 60000);
+        await s.flushAll();
+
+        expect(db._store['xp']).toBe('latest');
+        expect(s.pendingWrites.size).toBe(0);
+    });
 });

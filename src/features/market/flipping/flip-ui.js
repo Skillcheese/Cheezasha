@@ -8,9 +8,9 @@
 import storage from '../../../core/storage.js';
 import config from '../../../core/config.js';
 import dataManager from '../../../core/data-manager.js';
-import { createMutationWatcher } from '../../../utils/dom-observer-helpers.js';
 import { formatKMB3Digits, formatPercentage } from '../../../utils/formatters.js';
 import { navigateToMarketplace } from '../../../utils/marketplace-tabs.js';
+import { watchBodyCoalesced } from '../coalesced-runner.js';
 import flipAnalyzer from './flip-analyzer.js';
 import flipSampler from './flip-sampler.js';
 
@@ -134,33 +134,29 @@ class FlipUI {
         };
 
         if (!this.tabCleanupObserver) {
-            this.tabCleanupObserver = createMutationWatcher(
-                document.body,
-                () => {
-                    const tabsContainer = document.querySelector('.MuiTabs-flexContainer[role="tablist"]');
-                    if (!tabsContainer) {
-                        if (this.marketplaceTab && !document.body.contains(this.marketplaceTab)) {
-                            this.marketplaceTab = null;
-                        }
-                        return;
+            this.tabCleanupObserver = watchBodyCoalesced(() => {
+                const tabsContainer = document.querySelector('.MuiTabs-flexContainer[role="tablist"]');
+                if (!tabsContainer) {
+                    if (this.marketplaceTab && !document.body.contains(this.marketplaceTab)) {
+                        this.marketplaceTab = null;
                     }
+                    return;
+                }
 
-                    const hasMarketListingsTab = Array.from(tabsContainer.children).some((btn) =>
-                        btn.textContent.includes('Market Listings')
-                    );
+                const hasMarketListingsTab = Array.from(tabsContainer.children).some((btn) =>
+                    btn.textContent.includes('Market Listings')
+                );
 
-                    if (!hasMarketListingsTab) {
-                        if (this.marketplaceTab && document.body.contains(this.marketplaceTab)) {
-                            this.marketplaceTab.remove();
-                            this.marketplaceTab = null;
-                        }
-                        return;
+                if (!hasMarketListingsTab) {
+                    if (this.marketplaceTab && document.body.contains(this.marketplaceTab)) {
+                        this.marketplaceTab.remove();
+                        this.marketplaceTab = null;
                     }
+                    return;
+                }
 
-                    ensureTabExists();
-                },
-                { childList: true, subtree: true }
-            );
+                ensureTabExists();
+            });
         }
 
         ensureTabExists();
@@ -174,10 +170,28 @@ class FlipUI {
         this._updateTabButtons();
         this._updatePanelVisibility();
         this._updateOpportunitySubTabUI();
+        this._renderActiveTab();
+        this._loadHistory();
+    }
+
+    _renderActiveTab() {
         if (this.activeTab === 'charts') {
             this.renderChartsTab();
         } else {
             this.renderTable();
+        }
+    }
+
+    /**
+     * Load the price history, which is only kept in memory while the modal is open,
+     * then fill in the parts that were showing a loading message.
+     */
+    async _loadHistory() {
+        if (flipSampler.isHistoryLoaded()) return;
+
+        await flipSampler.loadHistory();
+        if (flipSampler.isHistoryLoaded() && this.modal && this.modal.style.display !== 'none') {
+            this._renderActiveTab();
         }
     }
 
@@ -219,6 +233,7 @@ class FlipUI {
 
     closeModal() {
         if (this.modal) this.modal.style.display = 'none';
+        flipSampler.releaseHistory();
     }
 
     createModal() {
@@ -560,7 +575,9 @@ class FlipUI {
             ),
             sortColumnKey: 'outlierSortColumn',
             sortDirectionKey: 'outlierSortDirection',
-            emptyText: 'No outliers yet — the sampler needs a few marketplace.json polls before deviations show up.',
+            emptyText: flipSampler.isHistoryLoaded()
+                ? 'No outliers yet — the sampler needs a few marketplace.json polls before deviations show up.'
+                : 'Loading price history…',
         });
     }
 
@@ -870,6 +887,12 @@ class FlipUI {
         this.chartTitleEl.textContent =
             (itemDetails?.name || itemHrid) + (enhancementLevel ? ` +${enhancementLevel}` : '');
 
+        if (!flipSampler.isHistoryLoaded()) {
+            this.chartContainerEl.innerHTML =
+                '<div style="color:#888; font-size:13px; padding:20px;">Loading price history…</div>';
+            return;
+        }
+
         const priceSamples = flipSampler
             .getHistory(itemHrid, enhancementLevel)
             .filter((s) => typeof s.a === 'number' || typeof s.b === 'number')
@@ -1114,6 +1137,7 @@ class FlipUI {
             this.modal.remove();
             this.modal = null;
         }
+        flipSampler.releaseHistory();
         if (this._escHandler) {
             document.removeEventListener('keydown', this._escHandler);
             this._escHandler = null;

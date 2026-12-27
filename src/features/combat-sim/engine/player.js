@@ -25,6 +25,8 @@ class Player extends CombatUnit {
     };
 
     talismanStats = {};
+    // The talismanStats that baseStats was computed from
+    baseTalismanStats = null;
 
     constructor() {
         super();
@@ -68,6 +70,19 @@ class Player extends CombatUnit {
     }
 
     updateCombatDetails() {
+        // Gear and talismans don't change during a simulation
+        if (this.baseStats && this.baseTalismanStats === this.talismanStats) {
+            this.restoreBaseStats();
+        } else {
+            this.applyGearStats();
+            this.saveBaseStats();
+            this.baseTalismanStats = this.talismanStats;
+        }
+
+        super.updateCombatDetails();
+    }
+
+    applyGearStats() {
         if (this.equipment['/equipment_types/main_hand']) {
             this.combatDetails.combatStats.combatStyleHrid =
                 this.equipment['/equipment_types/main_hand'].getCombatStyle();
@@ -193,8 +208,6 @@ class Player extends CombatUnit {
             this.combatDetails.combatStats.foodSlots = 1;
             this.combatDetails.combatStats.drinkSlots = 1;
         }
-
-        super.updateCombatDetails();
     }
 }
 

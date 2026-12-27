@@ -13,6 +13,10 @@ import config from '../../core/config.js';
 import marketAPI from '../../api/marketplace.js';
 import expectedValueCalculator from '../market/expected-value-calculator.js';
 
+// Kept so that sim workers can tell by identity that they already have this data
+let gameDataPayload = null;
+let gameDataPayloadSource = null;
+
 /**
  * Extract all required game data maps from initClientData for the sim engine.
  * @returns {Object|null} Plain object with all 13 game data maps, or null if data unavailable
@@ -24,7 +28,12 @@ export function buildGameDataPayload() {
         return null;
     }
 
-    return {
+    if (gameDataPayload && gameDataPayloadSource === clientData) {
+        return gameDataPayload;
+    }
+
+    gameDataPayloadSource = clientData;
+    gameDataPayload = {
         itemDetailMap: clientData.itemDetailMap,
         actionDetailMap: clientData.actionDetailMap,
         abilityDetailMap: clientData.abilityDetailMap,
@@ -42,6 +51,7 @@ export function buildGameDataPayload() {
         labyrinthCrateDetailMap: clientData.labyrinthCrateDetailMap,
         talismanModifierDetailMap: clientData.talismanModifierDetailMap,
     };
+    return gameDataPayload;
 }
 
 /**

@@ -10,28 +10,18 @@ import domObserver from '../../core/dom-observer.js';
 import config from '../../core/config.js';
 import actionPanelSort from './action-panel-sort.js';
 import actionFilter from './action-filter.js';
+import { ActionStatsLayout, addIndicators, getOverallTitle } from './action-stats-layout.js';
 import { calculateGatheringProfit } from './gathering-profit.js';
 import { formatKMB } from '../../utils/formatters.js';
 import { calculateExpPerHour } from '../../utils/experience-calculator.js';
 import { getActionHridFromName } from '../../utils/game-lookups.js';
 import { getGlobalProfitAnchor } from '../../utils/tea-optimizer.js';
+import { withSharedActionContext } from '../../utils/action-context.js';
+import { createVisibleTask } from '../../utils/visible-task.js';
 
 // Rank used for the gold-neutral recovery anchor: the Nth-best profit/hr among visible actions
 // rather than the single best, so one outlier-priced item doesn't dictate the recovery bar alone.
 const PROFIT_ANCHOR_RANK = 10;
-
-// Shared offscreen canvas for text-width measurement. Canvas measureText() computes width
-// without touching page layout, unlike getBoundingClientRect() — reading that inside a loop that
-// also writes styles forces a synchronous layout recalc every iteration ("layout thrashing"),
-// which with many visible action panels can block the main thread for the better part of a second.
-let measureCtx = null;
-function measureTextWidth(text, fontSize, fontFamily, fontWeight) {
-    if (!measureCtx) {
-        measureCtx = document.createElement('canvas').getContext('2d');
-    }
-    measureCtx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
-    return measureCtx.measureText(text).width;
-}
 
 class GatheringStats {
     constructor() {
@@ -46,10 +36,11 @@ class GatheringStats {
         this.showExpPerHourHandler = null;
         this.isInitialized = false;
         this.itemsUpdatedDebounceTimer = null; // Debounce timer for items_updated events
+        this.refreshTask = createVisibleTask(() => this.updateAllStats());
         this.consumablesUpdatedDebounceTimer = null; // Debounce timer for consumables_updated events
         this.indicatorUpdateDebounceTimer = null; // Debounce timer for indicator rendering
         this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
-        this.resizeObserver = null;
+        this.layout = new ActionStatsLayout();
     }
 
     /**
@@ -77,15 +68,11 @@ class GatheringStats {
         // Store handler references for cleanup with debouncing
         this.itemsUpdatedHandler = () => {
             clearTimeout(this.itemsUpdatedDebounceTimer);
-            this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                this.updateAllStats();
-            }, this.DEBOUNCE_DELAY);
+            this.itemsUpdatedDebounceTimer = setTimeout(() => this.refreshTask.run(), this.DEBOUNCE_DELAY);
         };
         this.consumablesUpdatedHandler = () => {
             clearTimeout(this.consumablesUpdatedDebounceTimer);
-            this.consumablesUpdatedDebounceTimer = setTimeout(() => {
-                this.updateAllStats();
-            }, this.DEBOUNCE_DELAY);
+            this.consumablesUpdatedDebounceTimer = setTimeout(() => this.refreshTask.run(), this.DEBOUNCE_DELAY);
         };
 
         this.characterSwitchingHandler = () => {
@@ -171,8 +158,8 @@ class GatheringStats {
             // Register with shared sort manager
             actionPanelSort.registerPanel(actionPanel, actionHrid);
             if (existingDisplay) {
-                this.scheduleStatsLayoutSync(actionPanel, existingDisplay);
-                this.getResizeObserver().observe(existingDisplay);
+                this.layout.scheduleSync(actionPanel, existingDisplay);
+                this.layout.observe(existingDisplay);
             }
             // Trigger sort
             actionPanelSort.triggerSort();
@@ -207,8 +194,8 @@ class GatheringStats {
         // Append directly to action panel with absolute positioning
         actionPanel.appendChild(display);
 
-        this.scheduleStatsLayoutSync(actionPanel, display);
-        this.getResizeObserver().observe(display);
+        this.layout.scheduleSync(actionPanel, display);
+        this.layout.observe(display);
 
         // Store reference
         this.actionElements.set(actionPanel, {
@@ -302,7 +289,7 @@ class GatheringStats {
             return;
         }
 
-        this.renderIndicators(actionPanel, data);
+        this.layout.render(actionPanel, data.displayElement, this.buildLines(data));
     }
 
     /**
@@ -310,12 +297,10 @@ class GatheringStats {
      */
     async updateAllStats() {
         // Clean up stale references and update valid ones
-        const updatePromises = [];
+        const panels = [];
         for (const actionPanel of [...this.actionElements.keys()]) {
             if (document.body.contains(actionPanel)) {
-                // skipRender: bulk updates go through addBestActionIndicators
-                // which updates spans in-place — avoids double render + flash.
-                updatePromises.push(this.updateStats(actionPanel, { skipRender: true }));
+                panels.push(actionPanel);
             } else {
                 // Panel no longer in DOM - remove injected elements BEFORE deleting from Map
                 const data = this.actionElements.get(actionPanel);
@@ -329,23 +314,27 @@ class GatheringStats {
             }
         }
 
-        // Wait for all updates to complete
-        await Promise.all(updatePromises);
-
-        // Re-render the stat text on each panel (skipRender only updated data, not DOM)
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (document.body.contains(actionPanel) && data.displayElement) {
-                this.renderIndicators(actionPanel, data);
+        // skipRender: bulk updates are rendered once, together with their indicators
+        const updatePanel = async (actionPanel) => {
+            try {
+                await this.updateStats(actionPanel, { skipRender: true });
+            } catch (error) {
+                console.error('[GatheringStats] Failed to update stats:', error);
             }
-        }
+        };
 
-        // Find best actions and add indicators
-        this.scheduleIndicatorUpdate();
+        // Wait for all updates to complete
+        await withSharedActionContext(() => Promise.all(panels.map(updatePanel)));
+
+        // Find best actions and show all stats
+        this.addBestActionIndicators();
 
         // Trigger sort via shared manager
         actionPanelSort.triggerSort();
 
-        this.syncAllStatsLayouts();
+        for (const [actionPanel, data] of this.actionElements) {
+            if (data.displayElement) this.layout.scheduleSync(actionPanel, data.displayElement);
+        }
     }
 
     /**
@@ -362,6 +351,12 @@ class GatheringStats {
      * Find best actions and add visual indicators
      */
     addBestActionIndicators() {
+        const tiles = [...this.actionElements].filter(
+            ([actionPanel, data]) => data.displayElement && document.body.contains(actionPanel)
+        );
+        // Without tiles there is nothing to compare, and no need to have the profit anchor computed
+        if (tiles.length === 0) return;
+
         let bestProfit = null;
         let bestExp = null;
         let bestOverall = null;
@@ -371,11 +366,7 @@ class GatheringStats {
         const profitableEntries = [];
 
         // First pass: find the best values
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (!document.body.contains(actionPanel) || !data.displayElement) {
-                continue;
-            }
-
+        for (const [actionPanel, data] of tiles) {
             const { profitPerHour, expPerHour, hasMissingPrices } = data;
 
             // Skip actions with missing prices for profit comparison
@@ -419,11 +410,7 @@ class GatheringStats {
               : null;
 
         // Second pass: compute gold-neutral effective XP/hr and find best overall
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (!document.body.contains(actionPanel) || !data.displayElement) {
-                continue;
-            }
-
+        for (const [actionPanel, data] of tiles) {
             const { profitPerHour, expPerHour, hasMissingPrices } = data;
             if (hasMissingPrices || profitPerHour === null || expPerHour === null || expPerHour <= 0) {
                 continue;
@@ -453,220 +440,50 @@ class GatheringStats {
             }
         }
 
-        // Third pass: update emoji indicators and effective XP display in-place.
-        // Avoids rewriting innerHTML (which would cause a flash + re-size).
-        const EMOJIS = [' 💰', ' 🧠', ' 🏆'];
-        const stripEmoji = (text) => {
-            let t = text;
-            for (const e of EMOJIS) t = t.replace(e, '');
-            return t;
-        };
-
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (!document.body.contains(actionPanel) || !data.displayElement) {
-                continue;
-            }
-
-            const isBestProfit = bestProfitPanels.includes(actionPanel);
-            const isBestExp = bestExpPanels.includes(actionPanel);
-            const isBestOverall = bestOverallPanels.includes(actionPanel);
-
-            const profitSpan = data.displayElement.querySelector('[data-stat="profit"]');
-            if (profitSpan) {
-                profitSpan.textContent = stripEmoji(profitSpan.textContent) + (isBestProfit ? ' 💰' : '');
-            }
-
-            const expSpan = data.displayElement.querySelector('[data-stat="exp"]');
-            if (expSpan) {
-                expSpan.textContent = stripEmoji(expSpan.textContent) + (isBestExp ? ' 🧠' : '');
-            }
-
-            const overallSpan = data.displayElement.querySelector('[data-stat="overall"]');
-            if (overallSpan) {
-                const effXp = data.effectiveXpPerHour;
-                const label = effXp != null ? `Eff. XP/hr: ${formatKMB(effXp)}` : stripEmoji(overallSpan.textContent);
-                overallSpan.textContent = label + (isBestOverall ? ' 🏆' : '');
-
-                if (data.profitPerHour < 0 && recoveryProfit > 0 && effXp != null) {
-                    const loss = Math.abs(data.profitPerHour);
-                    const ratio = loss / recoveryProfit;
-                    overallSpan.title =
-                        `Gold-neutral XP rate\n` +
-                        `This action: ${formatKMB(data.expPerHour)} XP/hr, -${formatKMB(loss)}/hr\n` +
-                        `Recovery: ${recoveryActionName} (+${formatKMB(recoveryProfit)}/hr)\n` +
-                        `Ratio: ${ratio.toFixed(2)}hr recovery per 1hr action\n` +
-                        `Diluted: ${formatKMB(data.expPerHour)} / ${(1 + ratio).toFixed(2)} = ${formatKMB(effXp)}`;
-                } else {
-                    overallSpan.title = '';
-                }
-            }
-
-            // Re-fit font sizes now that emoji may have changed span widths.
-            this.fitLineFontSizes(actionPanel, data.displayElement);
+        // Third pass: show the stats with emoji indicators and effective XP
+        for (const [actionPanel, data] of tiles) {
+            const lines = addIndicators(this.buildLines(data), {
+                isBestProfit: bestProfitPanels.includes(actionPanel),
+                isBestExp: bestExpPanels.includes(actionPanel),
+                isBestOverall: bestOverallPanels.includes(actionPanel),
+                effectiveXp: data.effectiveXpPerHour,
+            });
+            const title = getOverallTitle(data, recoveryProfit, recoveryActionName);
+            this.layout.render(actionPanel, data.displayElement, lines, title);
         }
     }
 
     /**
-     * Render stat lines into the display element and size them to fit.
-     * @param {HTMLElement} actionPanel - Action panel container
+     * Build the stat lines of a tile, without best-action indicators.
      * @param {Object} data - Stored action data
+     * @returns {Array<{stat: string, color: string, text: string}>}
      */
-    renderIndicators(actionPanel, data) {
+    buildLines(data) {
         const { profitPerHour, expPerHour } = data;
         const showProfit = config.getSetting('actionPanel_showProfitPerHour_gathering');
         const showExp = config.getSetting('actionPanel_showExpPerHour_gathering');
-        let html = '';
+        const hasExp = expPerHour !== null && expPerHour > 0;
+        const lines = [];
 
         if (showProfit && profitPerHour !== null) {
             const profitColor = profitPerHour >= 0 ? config.COLOR_PROFIT : config.COLOR_LOSS;
             const profitSign = profitPerHour >= 0 ? '' : '-';
-            html += `<div class="mwi-action-stat-line" style="white-space: nowrap;">`;
-            html += `<span data-stat="profit" style="color: ${profitColor};">Profit/hr: ${profitSign}${formatKMB(Math.abs(profitPerHour))}</span></div>`;
-        }
-
-        if (showExp && expPerHour !== null && expPerHour > 0) {
-            html += `<div class="mwi-action-stat-line" style="white-space: nowrap;">`;
-            html += `<span data-stat="exp" style="color: #fff;">Exp/hr: ${formatKMB(expPerHour)}</span></div>`;
-        }
-
-        if (showProfit && showExp && profitPerHour !== null && expPerHour !== null && expPerHour > 0) {
-            html += `<div class="mwi-action-stat-line" style="white-space: nowrap;">`;
-            html += `<span data-stat="overall" style="color: #fff;">Eff. XP/hr: ${formatKMB(expPerHour)}</span></div>`;
-        }
-
-        data.displayElement.innerHTML = html;
-        if (!html) {
-            data.displayElement.style.display = 'none';
-            this.syncStatsLayout(actionPanel, data.displayElement);
-            return;
-        }
-        data.displayElement.style.display = 'block';
-        data.displayElement.style.visibility = 'hidden';
-        this.fitLineFontSizes(actionPanel, data.displayElement);
-    }
-
-    /**
-     * Fit each stat line to the action panel width
-     * @param {HTMLElement} actionPanel - Action panel container
-     * @param {HTMLElement} displayElement - Stats container
-     */
-    fitLineFontSizes(actionPanel, displayElement, retries = 4) {
-        requestAnimationFrame(() => {
-            const panelWidth = actionPanel.getBoundingClientRect().width;
-            const fallbackWidth = displayElement.getBoundingClientRect().width;
-            const rawWidth = panelWidth || fallbackWidth;
-            const availableWidth = Math.max(0, rawWidth - 16);
-            if (!availableWidth) {
-                if (retries > 0) {
-                    setTimeout(() => this.fitLineFontSizes(actionPanel, displayElement, retries - 1), 60);
-                } else {
-                    // Out of retries — reveal anyway so it's never permanently hidden.
-                    displayElement.style.visibility = '';
-                }
-                return;
-            }
-
-            const baseFontSize = 11;
-            const minFontSize = 5;
-            const lines = displayElement.querySelectorAll('.mwi-action-stat-line');
-
-            lines.forEach((line) => {
-                const textSpan = line.querySelector('span');
-                if (!textSpan) {
-                    return;
-                }
-
-                textSpan.style.setProperty('display', 'inline-block');
-                textSpan.style.setProperty('transform-origin', 'left center');
-                textSpan.style.setProperty('transform', 'scaleX(1)');
-
-                // Read font family/weight once (safe — doesn't force layout) and the text content,
-                // then find the fitting size purely via canvas measurement before touching any
-                // layout-affecting style. Only the final font-size is written to the DOM.
-                const computed = getComputedStyle(textSpan);
-                const fontFamily = computed.fontFamily;
-                const fontWeight = computed.fontWeight;
-                const text = textSpan.textContent;
-
-                let fontSize = baseFontSize;
-                let textWidth = measureTextWidth(text, fontSize, fontFamily, fontWeight);
-                let iterations = 0;
-
-                while (textWidth > availableWidth && fontSize > minFontSize && iterations < 20) {
-                    fontSize -= 1;
-                    textWidth = measureTextWidth(text, fontSize, fontFamily, fontWeight);
-                    iterations += 1;
-                }
-
-                textSpan.style.setProperty('font-size', `${fontSize}px`, 'important');
-
-                if (textWidth > availableWidth) {
-                    const scaleX = Math.max(0.6, availableWidth / textWidth);
-                    textSpan.style.setProperty('transform', `scaleX(${scaleX})`);
-                }
-            });
-
-            // Reveal now that sizing is complete.
-            displayElement.style.visibility = '';
-
-            this.syncStatsLayout(actionPanel, displayElement);
-            this.scheduleStatsLayoutSync(actionPanel, displayElement);
-        });
-    }
-
-    getResizeObserver() {
-        if (!this.resizeObserver) {
-            this.resizeObserver = new ResizeObserver((entries) => {
-                for (const entry of entries) {
-                    const displayElement = entry.target;
-                    const actionPanel = displayElement.parentElement;
-                    if (actionPanel) {
-                        this.syncStatsLayout(actionPanel, displayElement);
-                        this.scheduleStatsLayoutSync(actionPanel, displayElement);
-                    }
-                }
+            lines.push({
+                stat: 'profit',
+                color: profitColor,
+                text: `Profit/hr: ${profitSign}${formatKMB(Math.abs(profitPerHour))}`,
             });
         }
-        return this.resizeObserver;
-    }
 
-    syncStatsLayout(actionPanel, displayElement) {
-        if (!actionPanel || !displayElement) return;
-        if (!document.body.contains(actionPanel) || !document.body.contains(displayElement)) return;
-
-        actionPanel.style.alignSelf = 'flex-start';
-        actionPanel.style.overflow = 'visible';
-
-        if (actionPanel.style.position !== 'relative' && actionPanel.style.position !== 'absolute') {
-            actionPanel.style.position = 'relative';
+        if (showExp && hasExp) {
+            lines.push({ stat: 'exp', color: '#fff', text: `Exp/hr: ${formatKMB(expPerHour)}` });
         }
 
-        if (displayElement.style.display === 'none') {
-            actionPanel.style.marginBottom = '';
-            return;
+        if (showProfit && showExp && profitPerHour !== null && hasExp) {
+            lines.push({ stat: 'overall', color: '#fff', text: `Eff. XP/hr: ${formatKMB(expPerHour)}` });
         }
 
-        const height = Math.ceil(displayElement.getBoundingClientRect().height || displayElement.offsetHeight || 0);
-
-        if (height > 0) {
-            actionPanel.style.marginBottom = `${height}px`;
-        }
-    }
-
-    scheduleStatsLayoutSync(actionPanel, displayElement) {
-        requestAnimationFrame(() => {
-            this.syncStatsLayout(actionPanel, displayElement);
-            requestAnimationFrame(() => {
-                this.syncStatsLayout(actionPanel, displayElement);
-            });
-        });
-    }
-
-    syncAllStatsLayouts() {
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (!document.body.contains(actionPanel) || !data.displayElement) continue;
-            this.scheduleStatsLayoutSync(actionPanel, data.displayElement);
-        }
+        return lines;
     }
 
     /**
@@ -676,10 +493,7 @@ class GatheringStats {
         clearTimeout(this.indicatorUpdateDebounceTimer);
         this.indicatorUpdateDebounceTimer = null;
 
-        if (this.resizeObserver) {
-            this.resizeObserver.disconnect();
-            this.resizeObserver = null;
-        }
+        this.layout.reset();
 
         // CRITICAL: Remove injected DOM elements BEFORE clearing Maps
         // This prevents detached SVG elements from accumulating
@@ -714,6 +528,7 @@ class GatheringStats {
         this.actionCompletedDebounceTimer = null;
         this.consumablesUpdatedDebounceTimer = null;
         this.indicatorUpdateDebounceTimer = null;
+        this.refreshTask.cancel();
 
         if (this.itemsUpdatedHandler) {
             dataManager.off('items_updated', this.itemsUpdatedHandler);

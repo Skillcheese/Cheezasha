@@ -11,10 +11,12 @@ import domObserver from '../../core/dom-observer.js';
 import storage from '../../core/storage.js';
 import actionPanelSort from '../actions/action-panel-sort.js';
 import { formatLargeNumber } from '../../utils/formatters.js';
+import { createCoalescedCallback } from '../../utils/timer-registry.js';
 
 const STORAGE_KEY_PREFIX = 'alchemyProtectedCategories';
 const LOCKDOWN_MS = 3000;
 const CONFIRM_WINDOW_MS = 3000;
+const FRAME_MS = 16;
 
 function getStorageKey() {
     const charId = dataManager.getCurrentCharacterId() || 'default';
@@ -234,13 +236,23 @@ class AlchemyActionProtection {
         }
 
         // Watch item selection changes to update pin state and gold summary
-        const updateAll = () => {
-            updatePinIcon();
-            this._updateGoldSummary(alchemyComponent);
-        };
-        const itemObserver = new MutationObserver(updateAll);
+        const updateAll = createCoalescedCallback(
+            () => {
+                updatePinIcon();
+                this._updateGoldSummary(alchemyComponent);
+            },
+            { delay: FRAME_MS, maxWait: FRAME_MS }
+        );
+        const itemObserver = new MutationObserver((mutations) => {
+            // Ignore our own text updates
+            if (mutations.every((m) => m.target.classList?.contains('mwi-alchemy-gold-summary'))) return;
+            updateAll.schedule();
+        });
         itemObserver.observe(alchemyComponent, { childList: true, subtree: true });
-        this.unregisterHandlers.push(() => itemObserver.disconnect());
+        this.unregisterHandlers.push(() => {
+            itemObserver.disconnect();
+            updateAll.cancel();
+        });
 
         // Watch action count input changes for gold summary
         const onInputChange = (e) => {
@@ -270,7 +282,7 @@ class AlchemyActionProtection {
                 dataManager.off('items_updated', onItemsUpdated);
                 return;
             }
-            this._updateGoldSummary(alchemyComponent);
+            updateAll.schedule();
         };
         dataManager.on('items_updated', onItemsUpdated);
         this.unregisterHandlers.push(() => dataManager.off('items_updated', onItemsUpdated));

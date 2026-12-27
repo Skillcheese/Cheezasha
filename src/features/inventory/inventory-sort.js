@@ -11,6 +11,8 @@ import { formatKMB } from '../../utils/formatters.js';
 import dataManager from '../../core/data-manager.js';
 import inventoryBadgeManager from './inventory-badge-manager.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
+import { createVisibleTask } from '../../utils/visible-task.js';
+import { setStyleOrder } from './dom-write-helpers.js';
 
 /**
  * InventorySort class manages inventory sorting and price badges
@@ -27,6 +29,17 @@ class InventorySort {
         this.isInitialized = false;
         this.itemsUpdatedHandler = null;
         this.itemsUpdatedDebounceTimer = null; // Debounce timer for items_updated events
+        this.itemsRefreshTask = createVisibleTask(() => {
+            if (this.currentInventoryElem) {
+                inventoryBadgeManager.invalidateCache();
+                this.applyCurrentSort();
+            }
+        });
+        this.priceRefreshTask = createVisibleTask(() => {
+            if (this.currentInventoryElem && this.isInitialized) {
+                this.applyCurrentSort();
+            }
+        });
         this.priceUpdateHandler = null; // Handler for market price updates
         this.priceUpdateDebounceTimer = null; // Debounce timer for price updates
         this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
@@ -110,12 +123,7 @@ class InventorySort {
         // Store handler reference for cleanup with debouncing
         this.itemsUpdatedHandler = () => {
             clearTimeout(this.itemsUpdatedDebounceTimer);
-            this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                if (this.currentInventoryElem) {
-                    inventoryBadgeManager.invalidateCache();
-                    this.applyCurrentSort();
-                }
-            }, this.DEBOUNCE_DELAY);
+            this.itemsUpdatedDebounceTimer = setTimeout(() => this.itemsRefreshTask.run(), this.DEBOUNCE_DELAY);
         };
 
         // Listen for inventory changes to recalculate prices
@@ -135,11 +143,7 @@ class InventorySort {
         const priceUpdateHandler = () => {
             // Debounce price updates to avoid excessive recalculation
             clearTimeout(this.priceUpdateDebounceTimer);
-            this.priceUpdateDebounceTimer = setTimeout(() => {
-                if (this.currentInventoryElem && this.isInitialized) {
-                    this.applyCurrentSort();
-                }
-            }, 500); // 500ms debounce for price updates
+            this.priceUpdateDebounceTimer = setTimeout(() => this.priceRefreshTask.run(), 500);
         };
 
         marketAPI.on(priceUpdateHandler);
@@ -377,7 +381,8 @@ class InventorySort {
             // Ensure category label stays at top
             const label = categoryDiv.querySelector('[class*="Inventory_label"]');
             if (label) {
-                label.style.order = Number.MIN_SAFE_INTEGER;
+                // The browser clamps this value, so check for "already set" instead of comparing
+                if (!label.style.order) label.style.order = Number.MIN_SAFE_INTEGER;
             }
 
             // Get all item elements
@@ -389,7 +394,7 @@ class InventorySort {
             } else {
                 // Reset to default order
                 itemElems.forEach((itemElem) => {
-                    itemElem.style.order = 0;
+                    setStyleOrder(itemElem, 0);
                 });
             }
         }
@@ -415,7 +420,7 @@ class InventorySort {
 
         // Assign sequential order values (0, 1, 2, 3...)
         items.forEach((item, index) => {
-            item.elem.style.order = index;
+            setStyleOrder(item.elem, index);
         });
     }
 
@@ -528,6 +533,8 @@ class InventorySort {
         this.itemsUpdatedDebounceTimer = null;
         clearTimeout(this.priceUpdateDebounceTimer);
         this.priceUpdateDebounceTimer = null;
+        this.itemsRefreshTask.cancel();
+        this.priceRefreshTask.cancel();
 
         if (this.itemsUpdatedHandler) {
             dataManager.off('items_updated', this.itemsUpdatedHandler);

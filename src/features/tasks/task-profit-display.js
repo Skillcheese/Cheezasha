@@ -19,7 +19,8 @@ import {
     calculateEffectiveActionsPerHour,
     calculateActionsPerHour,
 } from '../../utils/profit-helpers.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
+import { createCoalescedCallback } from '../../utils/timer-registry.js';
+import { findFibersForElements } from '../../utils/game-lookups.js';
 import { calculateActionStats } from '../../utils/action-calculator.js';
 import { debugEquipmentSpeedBonuses, parseEquipmentSpeedBonuses } from '../../utils/equipment-parser.js';
 import { MIN_ACTION_TIME_SECONDS } from '../../utils/profit-constants.js';
@@ -386,7 +387,6 @@ class TaskProfitDisplay {
         this.pendingTaskNodes = new Set(); // Track task nodes waiting for data
         this.eventListeners = new WeakMap(); // Store listeners for cleanup
         this.isInitialized = false;
-        this.timerRegistry = createTimerRegistry();
         this.marketDataInitPromise = null; // Guard against duplicate market data inits
         this._simQueue = Promise.resolve();
     }
@@ -503,17 +503,30 @@ class TaskProfitDisplay {
     }
 
     /**
+     * Create an update that runs once, `delay` ms after the last request, and is dropped on disable
+     * @param {Function} callback
+     * @param {number} delay - ms
+     * @returns {{ schedule: () => void, cancel: () => void }}
+     */
+    _createUpdate(callback, delay) {
+        const update = createCoalescedCallback(callback, { delay, maxWait: Infinity });
+        this.unregisterHandlers.push(update.cancel);
+        return update;
+    }
+
+    /**
      * Register WebSocket message listeners
      */
     registerWebSocketListeners() {
+        const profitUpdate = this._createUpdate(() => this.updateTaskProfits(), 250);
+        const indicatorUpdate = this._createUpdate(() => this.updateQueuedIndicators(), 250);
+        const materialsUpdate = this._createUpdate(() => refreshMaterialsBadges(), 250);
+
         const questsHandler = (data) => {
             if (!data.endCharacterQuests) return;
 
             // Wait for game to update DOM before recalculating profits
-            const updateTimeout = setTimeout(() => {
-                this.updateTaskProfits();
-            }, 250);
-            this.timerRegistry.registerTimeout(updateTimeout);
+            profitUpdate.schedule();
         };
 
         webSocketHook.on('quests_updated', questsHandler);
@@ -523,12 +536,7 @@ class TaskProfitDisplay {
         });
 
         // Listen for action queue changes to update queued indicators
-        const actionsHandler = () => {
-            const indicatorTimeout = setTimeout(() => {
-                this.updateQueuedIndicators();
-            }, 250);
-            this.timerRegistry.registerTimeout(indicatorTimeout);
-        };
+        const actionsHandler = () => indicatorUpdate.schedule();
 
         dataManager.on('actions_updated', actionsHandler);
 
@@ -537,10 +545,7 @@ class TaskProfitDisplay {
         });
 
         // Refresh materials badges when inventory changes
-        const materialsHandler = () => {
-            const materialsTimeout = setTimeout(() => refreshMaterialsBadges(), 250);
-            this.timerRegistry.registerTimeout(materialsTimeout);
-        };
+        const materialsHandler = () => materialsUpdate.schedule();
 
         dataManager.on('items_updated', materialsHandler);
 
@@ -570,6 +575,9 @@ class TaskProfitDisplay {
      * Register DOM observers
      */
     registerDOMObservers() {
+        // Small delay to let task data settle
+        this.taskNodeUpdate = this._createUpdate(() => this.updateTaskProfits(), 100);
+
         // Watch for task list appearing
         const unregisterTaskList = taskPanelWatcher.onTaskListChange(() => {
             this.updateTaskProfits();
@@ -577,11 +585,11 @@ class TaskProfitDisplay {
         });
         this.unregisterHandlers.push(unregisterTaskList);
 
-        // Watch for individual tasks appearing
+        // Watch for individual tasks appearing. Cards usually appear together, one update covers all.
+        const queuedUpdate = this._createUpdate(() => this.updateQueuedIndicators(), 150);
         const unregisterTask = taskPanelWatcher.onTaskNodeAdded((taskNode) => {
             this._setupTaskNode(taskNode);
-            const queuedTimeout = setTimeout(() => this.updateQueuedIndicators(), 150);
-            this.timerRegistry.registerTimeout(queuedTimeout);
+            queuedUpdate.schedule();
         });
         this.unregisterHandlers.push(unregisterTask);
 
@@ -598,9 +606,7 @@ class TaskProfitDisplay {
      * @param {HTMLElement} taskNode
      */
     _setupTaskNode(taskNode) {
-        // Small delay to let task data settle
-        const taskTimeout = setTimeout(() => this.updateTaskProfits(), 100);
-        this.timerRegistry.registerTimeout(taskTimeout);
+        this.taskNodeUpdate.schedule();
 
         // Merge duplicate task Go buttons: sum goalCount - currentCount across all
         // in-progress tasks with the same actionHrid/monsterHrid and overwrite the input
@@ -616,29 +622,7 @@ class TaskProfitDisplay {
                     if (!config.getSetting('taskGoMerge')) return;
 
                     // Extract the quest for this task card from the fiber tree
-                    const rootEl = document.getElementById('root');
-                    const rootFiber =
-                        rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-                    if (!rootFiber) return;
-
-                    function walk(fiber, target) {
-                        if (!fiber) return null;
-                        if (fiber.stateNode === target) return fiber;
-                        return walk(fiber.child, target) || walk(fiber.sibling, target);
-                    }
-
-                    const btnFiber = walk(rootFiber, goBtn);
-                    if (!btnFiber) return;
-
-                    let f = btnFiber.return;
-                    let thisQuest = null;
-                    while (f) {
-                        if (f.memoizedProps?.characterQuest && f.memoizedProps?.rerollRandomTaskHandler) {
-                            thisQuest = f.memoizedProps.characterQuest;
-                            break;
-                        }
-                        f = f.return;
-                    }
+                    const thisQuest = this._getQuestFromFiber(findFibersForElements([goBtn]).get(goBtn));
                     if (!thisQuest) return;
 
                     const hrid = thisQuest.actionHrid || thisQuest.monsterHrid;
@@ -732,8 +716,6 @@ class TaskProfitDisplay {
         // Process all pending tasks
         const pendingNodes = Array.from(this.pendingTaskNodes);
         this.pendingTaskNodes.clear();
-
-        this.timerRegistry.clearAll();
 
         for (const taskNode of pendingNodes) {
             // Check if node still exists in DOM
@@ -2195,28 +2177,29 @@ class TaskProfitDisplay {
         const queuedActionHrids = new Set(currentActions.map((a) => a.actionHrid));
         const activeActionHrid = currentActions.length > 0 ? currentActions[0].actionHrid : null;
 
-        // Get React fiber root for quest extraction
-        const rootEl = document.getElementById('root');
-        const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
+        // Look up the Go buttons of all cards in one walk over the fiber tree
+        const goButtons = new Map();
+        for (const taskCard of taskListNode.querySelectorAll(GAME.TASK_CARD)) {
+            goButtons.set(taskCard, taskCard.querySelector('button.Button_success__6d6kU'));
+        }
+        const fibers = findFibersForElements([...goButtons.values()].filter((goBtn) => goBtn));
 
-        const taskCards = taskListNode.querySelectorAll(GAME.TASK_CARD);
-        for (const taskCard of taskCards) {
-            this._updateQueuedIndicatorForCard(taskCard, rootFiber, queuedActionHrids, activeActionHrid);
+        for (const [taskCard, goBtn] of goButtons) {
+            const quest = this._getQuestFromFiber(fibers.get(goBtn));
+            this._updateQueuedIndicatorForCard(taskCard, quest, queuedActionHrids, activeActionHrid);
         }
     }
 
     /**
      * Update queued indicator for a single task card
      * @param {HTMLElement} taskCard - Task card DOM element
-     * @param {Object|null} rootFiber - React fiber root
+     * @param {Object|null} quest - Quest of this task card
      * @param {Set<string>} queuedActionHrids - Set of action HRIDs in the queue
      * @param {string|null} activeActionHrid - The first (active) action HRID
      */
-    _updateQueuedIndicatorForCard(taskCard, rootFiber, queuedActionHrids, activeActionHrid) {
+    _updateQueuedIndicatorForCard(taskCard, quest, queuedActionHrids, activeActionHrid) {
         const existingIndicator = taskCard.querySelector('.mwi-task-queued-indicator');
 
-        // Extract quest data from React fiber tree
-        const quest = this._getQuestFromFiber(taskCard, rootFiber);
         if (!quest) {
             if (existingIndicator) existingIndicator.remove();
             return;
@@ -2244,7 +2227,7 @@ class TaskProfitDisplay {
         if (existingIndicator) {
             // Update existing indicator's inner badge
             const badge = existingIndicator.querySelector('.mwi-task-queued-badge') || existingIndicator;
-            badge.textContent = label;
+            if (badge.textContent !== label) badge.textContent = label;
             badge.style.color = color;
             return;
         }
@@ -2286,27 +2269,12 @@ class TaskProfitDisplay {
     }
 
     /**
-     * Extract quest data from a task card's React fiber tree
-     * @param {HTMLElement} taskCard - Task card DOM element
-     * @param {Object|null} rootFiber - React fiber root
+     * Extract quest data from the ancestors of a Go button's React fiber
+     * @param {Object|undefined} btnFiber - Fiber of the task card's Go button
      * @returns {Object|null} Quest object or null
      */
-    _getQuestFromFiber(taskCard, rootFiber) {
-        if (!rootFiber) return null;
-
-        const goBtn = taskCard.querySelector('button.Button_success__6d6kU');
-        if (!goBtn) return null;
-
-        function walk(fiber, target) {
-            if (!fiber) return null;
-            if (fiber.stateNode === target) return fiber;
-            return walk(fiber.child, target) || walk(fiber.sibling, target);
-        }
-
-        const btnFiber = walk(rootFiber, goBtn);
-        if (!btnFiber) return null;
-
-        let f = btnFiber.return;
+    _getQuestFromFiber(btnFiber) {
+        let f = btnFiber?.return;
         while (f) {
             if (f.memoizedProps?.characterQuest && f.memoizedProps?.rerollRandomTaskHandler) {
                 return f.memoizedProps.characterQuest;

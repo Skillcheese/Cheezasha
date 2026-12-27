@@ -17,6 +17,7 @@ class RemainingXP {
         this.unregisterObservers = [];
         this.timerRegistry = createTimerRegistry();
         this.progressBarObservers = new Map(); // Track MutationObservers for each progress bar
+        this.displayStyles = new WeakMap(); // XP display → style it was created with
     }
 
     /**
@@ -110,24 +111,41 @@ class RemainingXP {
      * @param {HTMLElement} progressBar - The progress bar element
      */
     updateSingleSkillBar(progressBar) {
-        // Remove existing XP display for this progress bar
-        const progressContainer = progressBar.parentNode;
-        if (progressContainer) {
-            const existingDisplay = progressContainer.querySelector('.mwi-remaining-xp');
-            if (existingDisplay) {
-                existingDisplay.remove();
-            }
+        const existingDisplay = progressBar.parentNode?.querySelector('.mwi-remaining-xp');
+        if (!existingDisplay) {
+            this.addRemainingXP(progressBar);
+            return;
         }
 
-        // Add updated XP display
-        this.addRemainingXP(progressBar);
+        const text = this.getRemainingXPText(progressBar);
+        const style = this.getDisplayStyle();
+        if (text !== null && this.displayStyles.get(existingDisplay) === style) {
+            // First child is our text, xp-tracker may have added its rate span behind it
+            const textNode = existingDisplay.firstChild;
+            if (textNode.nodeValue !== text) {
+                textNode.nodeValue = text;
+            }
+            return;
+        }
+
+        // Gone, restyled or created by xp-tracker: replace it, but keep xp-tracker's rate span
+        const rateSpan = existingDisplay.querySelector('.mwi-xp-rate');
+        existingDisplay.remove();
+        const display = this.addRemainingXP(progressBar);
+        if (display && rateSpan) {
+            display.style.display = 'flex';
+            display.style.justifyContent = 'center';
+            display.style.gap = '6px';
+            display.appendChild(rateSpan);
+        }
     }
 
     /**
-     * Add remaining XP display to a skill bar
+     * Get the remaining XP text for a skill bar
      * @param {HTMLElement} progressBar - The progress bar element
+     * @returns {string|null} Null if the skill or its remaining XP is unknown
      */
-    addRemainingXP(progressBar) {
+    getRemainingXPText(progressBar) {
         try {
             // Try to find skill name - handle both navigation bar and combat skill displays
             let skillName = null;
@@ -156,31 +174,31 @@ class RemainingXP {
                 }
             }
 
-            if (!skillName) return;
+            if (!skillName) return null;
 
             // Calculate remaining XP for this skill using progress bar width (like XP percentage does)
             const remainingXP = this.calculateRemainingXPFromProgressBar(progressBar, skillName);
-            if (remainingXP === null) return;
+            if (remainingXP === null) return null;
 
-            // Find the progress bar container (parent of the progress bar)
-            const progressContainer = progressBar.parentNode;
-            if (!progressContainer) return;
+            return `${formatLargeNumber(remainingXP)} XP left`;
+        } catch {
+            // Silent fail - don't spam console with errors
+            return null;
+        }
+    }
 
-            // Check if we already added XP display here (prevent duplicates)
-            if (progressContainer.querySelector('.mwi-remaining-xp')) return;
+    /**
+     * Get the inline style of the XP display for the current settings
+     * @returns {string}
+     */
+    getDisplayStyle() {
+        // Build style with optional text shadow
+        const useBlackBorder = config.getSetting('skillRemainingXP_blackBorder', true);
+        const textShadow = useBlackBorder
+            ? 'text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 3px #000;'
+            : '';
 
-            // Create the remaining XP display
-            const xpDisplay = document.createElement('span');
-            xpDisplay.className = 'mwi-remaining-xp';
-            xpDisplay.textContent = `${formatLargeNumber(remainingXP)} XP left`;
-
-            // Build style with optional text shadow
-            const useBlackBorder = config.getSetting('skillRemainingXP_blackBorder', true);
-            const textShadow = useBlackBorder
-                ? 'text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 3px #000;'
-                : '';
-
-            xpDisplay.style.cssText = `
+        return `
                 font-size: 11px;
                 color: ${config.COLOR_REMAINING_XP};
                 display: block;
@@ -191,11 +209,40 @@ class RemainingXP {
                 pointer-events: none;
                 ${textShadow}
             `;
+    }
+
+    /**
+     * Add remaining XP display to a skill bar
+     * @param {HTMLElement} progressBar - The progress bar element
+     * @returns {HTMLElement|null} The new display, if one was added
+     */
+    addRemainingXP(progressBar) {
+        try {
+            const text = this.getRemainingXPText(progressBar);
+            if (text === null) return null;
+
+            // Find the progress bar container (parent of the progress bar)
+            const progressContainer = progressBar.parentNode;
+            if (!progressContainer) return null;
+
+            // Check if we already added XP display here (prevent duplicates)
+            if (progressContainer.querySelector('.mwi-remaining-xp')) return null;
+
+            // Create the remaining XP display
+            const xpDisplay = document.createElement('span');
+            xpDisplay.className = 'mwi-remaining-xp';
+            xpDisplay.textContent = text;
+
+            const style = this.getDisplayStyle();
+            xpDisplay.style.cssText = style;
+            this.displayStyles.set(xpDisplay, style);
 
             // Insert after the progress bar
             progressContainer.insertBefore(xpDisplay, progressBar.nextSibling);
+            return xpDisplay;
         } catch {
             // Silent fail - don't spam console with errors
+            return null;
         }
     }
 

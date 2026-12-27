@@ -12,6 +12,7 @@ import dataManager from '../../core/data-manager.js';
 import inventoryBadgeManager from './inventory-badge-manager.js';
 import inventorySort from './inventory-sort.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
+import { createVisibleTask } from '../../utils/visible-task.js';
 
 /**
  * InventoryBadgePrices class manages price badge overlays on inventory items
@@ -25,6 +26,12 @@ class InventoryBadgePrices {
         this.isInitialized = false;
         this.itemsUpdatedHandler = null;
         this.itemsUpdatedDebounceTimer = null; // Debounce timer for items_updated events
+        this.itemsRefreshTask = createVisibleTask(() => {
+            if (this.currentInventoryElem) {
+                inventoryBadgeManager.invalidateCache();
+                this.updateBadges();
+            }
+        });
         this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
         this.timerRegistry = createTimerRegistry();
     }
@@ -98,12 +105,7 @@ class InventoryBadgePrices {
         // Store handler reference for cleanup with debouncing
         this.itemsUpdatedHandler = () => {
             clearTimeout(this.itemsUpdatedDebounceTimer);
-            this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                if (this.currentInventoryElem) {
-                    inventoryBadgeManager.invalidateCache();
-                    this.updateBadges();
-                }
-            }, this.DEBOUNCE_DELAY);
+            this.itemsUpdatedDebounceTimer = setTimeout(() => this.itemsRefreshTask.run(), this.DEBOUNCE_DELAY);
         };
 
         // Listen for inventory changes to recalculate prices
@@ -254,6 +256,7 @@ class InventoryBadgePrices {
         // Clear debounce timer
         clearTimeout(this.itemsUpdatedDebounceTimer);
         this.itemsUpdatedDebounceTimer = null;
+        this.itemsRefreshTask.cancel();
 
         if (this.itemsUpdatedHandler) {
             dataManager.off('items_updated', this.itemsUpdatedHandler);

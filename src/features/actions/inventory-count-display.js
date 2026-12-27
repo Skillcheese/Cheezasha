@@ -10,6 +10,7 @@ import domObserver from '../../core/dom-observer.js';
 import config from '../../core/config.js';
 import { formatKMB } from '../../utils/formatters.js';
 import { getActionHridFromName } from '../../utils/game-lookups.js';
+import { createVisibleTask } from '../../utils/visible-task.js';
 
 const GATHERING_TYPES = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
 const PRODUCTION_TYPES = [
@@ -82,6 +83,8 @@ class InventoryCountDisplay {
         this.isInitialized = false;
         this.DEBOUNCE_DELAY = 300;
         this.debounceTimer = null;
+        this.refreshTask = createVisibleTask(() => this._refreshAll());
+        this.sharedCountMap = null; // Reused by all tiles injected in one synchronous pass
     }
 
     initialize() {
@@ -110,13 +113,15 @@ class InventoryCountDisplay {
 
         this.itemsUpdatedHandler = () => {
             clearTimeout(this.debounceTimer);
-            this.debounceTimer = setTimeout(() => this._refreshAll(), this.DEBOUNCE_DELAY);
+            this.debounceTimer = setTimeout(() => this.refreshTask.run(), this.DEBOUNCE_DELAY);
         };
 
         dataManager.on('items_updated', this.itemsUpdatedHandler);
 
         this.unregisterObservers.push(() => {
             dataManager.off('items_updated', this.itemsUpdatedHandler);
+            clearTimeout(this.debounceTimer);
+            this.refreshTask.cancel();
         });
     }
 
@@ -203,12 +208,30 @@ class InventoryCountDisplay {
         }
 
         this.tileElements.set(actionPanel, { outputHrid, span });
-        this._updateTileSpan(span, outputHrid, buildCountMap());
+        this._updateTileSpan(span, outputHrid, this._getSharedCountMap());
+    }
+
+    /**
+     * Get a count map that is shared until the running script yields. Tiles are injected in a
+     * synchronous loop, so the inventory can't change between them.
+     * @returns {Map<string, number>}
+     */
+    _getSharedCountMap() {
+        if (!this.sharedCountMap) {
+            this.sharedCountMap = buildCountMap();
+            queueMicrotask(() => {
+                this.sharedCountMap = null;
+            });
+        }
+        return this.sharedCountMap;
     }
 
     _updateTileSpan(span, outputHrid, countMap) {
         const count = countMap.get(outputHrid) || 0;
-        span.textContent = count > 0 ? formatCount(count) : '';
+        const text = count > 0 ? formatCount(count) : '';
+        if (span.textContent !== text) {
+            span.textContent = text;
+        }
         span.style.color = config.COLOR_INV_COUNT;
     }
 
@@ -253,7 +276,7 @@ class InventoryCountDisplay {
         const scopeEl = infoContainer.parentElement ?? infoContainer;
         scopeEl.querySelector('.mwi-inv-count-detail')?.remove();
 
-        const count = buildCountMap().get(outputHrid) || 0;
+        const count = this._getSharedCountMap().get(outputHrid) || 0;
 
         const span = document.createElement('span');
         span.className = 'mwi-inv-count-detail';
@@ -301,8 +324,11 @@ class InventoryCountDisplay {
             const span = scopeEl.querySelector('.mwi-inv-count-detail');
             if (!span || !span.dataset.outputHrid) continue;
             const count = countMap.get(span.dataset.outputHrid) || 0;
+            const text = count > 0 ? `(${formatCount(count)} in inventory)` : '';
             span.style.color = config.COLOR_INV_COUNT;
-            span.textContent = count > 0 ? `(${formatCount(count)} in inventory)` : '';
+            if (span.textContent !== text) {
+                span.textContent = text;
+            }
         }
     }
 

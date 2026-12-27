@@ -4,9 +4,17 @@
  */
 
 import WorkerPool from './worker-pool.js';
+import { getPrimaryOutputActions } from '../features/networth/action-output-maps.js';
 
 // Worker pool instance
 let workerPool = null;
+
+// Last computed per-unit value for each "itemHrid:level", with the inputs it was computed from
+const unitValueCache = new Map(); // "itemHrid:level" -> { inputs: string, value: number }
+
+// Items whose prices/recipes the worker reads when valuing an item (static per game data)
+let valuationDependencies = new Map(); // itemHrid -> { producedHrids: string[], priceHrids: string[] }
+let dependencyGameData = { itemDetailMap: null, actionDetailMap: null };
 
 // Worker script as inline string
 const WORKER_SCRIPT = `
@@ -486,43 +494,193 @@ async function getWorkerPool() {
 }
 
 /**
- * Calculate values for multiple items in parallel
+ * Get every item the worker looks up when valuing an item. Must cover all priceMap and
+ * actionDetailMap reads in WORKER_SCRIPT, because it decides both what is sent to the
+ * workers and when a cached value is still valid.
+ * @param {string} itemHrid - Item HRID
+ * @param {Object} gameData - Game data with itemDetailMap and actionDetailMap
+ * @returns {{producedHrids: string[], priceHrids: string[]}} Items whose recipe is read, and items whose price is read
+ */
+function getValuationDependencies(itemHrid, gameData) {
+    const cached = valuationDependencies.get(itemHrid);
+    if (cached) {
+        return cached;
+    }
+
+    const itemDetails = gameData.itemDetailMap[itemHrid];
+    const actions = getPrimaryOutputActions(gameData.actionDetailMap);
+
+    // Follow recipes down: a missing price falls back to the production cost, recursively
+    const produced = new Set();
+    const pending = [
+        itemHrid,
+        '/items/mirror_of_protection',
+        '/items/philosophers_mirror',
+        ...(itemDetails?.protectionItemHrids || []),
+    ];
+    while (pending.length > 0) {
+        const hrid = pending.pop();
+        if (produced.has(hrid)) continue;
+        produced.add(hrid);
+
+        const action = actions.get(hrid);
+        if (!action) continue;
+        for (const input of action.inputItems || []) {
+            pending.push(input.itemHrid);
+        }
+        if (action.upgradeItemHrid) {
+            pending.push(action.upgradeItemHrid);
+        }
+    }
+
+    // Enhancement materials only use their market price
+    const priced = new Set(produced);
+    for (const material of itemDetails?.enhancementCosts || []) {
+        priced.add(material.itemHrid);
+    }
+
+    const dependencies = { producedHrids: [...produced], priceHrids: [...priced] };
+    valuationDependencies.set(itemHrid, dependencies);
+    return dependencies;
+}
+
+/**
+ * Get the priceMap keys the worker reads when valuing an item
+ * @param {string} itemHrid - Item HRID
+ * @param {number} enhancementLevel - Enhancement level
+ * @param {Object} gameData - Game data
+ * @returns {string[]} priceMap keys
+ */
+function getPriceKeys(itemHrid, enhancementLevel, gameData) {
+    const keys = [`${itemHrid}:${enhancementLevel}`];
+    for (const hrid of getValuationDependencies(itemHrid, gameData).priceHrids) {
+        keys.push(`${hrid}:0`, `${hrid}:0_ask`, `${hrid}:0_bid`);
+    }
+    return keys;
+}
+
+/**
+ * Calculate values for multiple items in parallel.
+ * Only items whose inputs changed since their last valuation are sent to the workers.
  * @param {Array} items - Array of item objects
  * @param {Object} priceMap - Price map for all items
- * @param {Object} config - Configuration options
+ * @param {Object} configOptions - Configuration options
  * @param {Object} gameData - Game data with item details
  * @returns {Promise<Array>} Array of values in same order as input
  */
 export async function calculateItemValueBatch(items, priceMap, configOptions, gameData) {
+    if (
+        dependencyGameData.itemDetailMap !== gameData.itemDetailMap ||
+        dependencyGameData.actionDetailMap !== gameData.actionDetailMap
+    ) {
+        dependencyGameData = { itemDetailMap: gameData.itemDetailMap, actionDetailMap: gameData.actionDetailMap };
+        valuationDependencies = new Map();
+        unitValueCache.clear();
+    }
+
+    // The only enhancement parameters the worker reads
+    const { enhancingLevel, toolBonus, blessedTea, guzzlingBonus } = configOptions.enhancementParams;
+    const enhancementParams = { enhancingLevel, toolBonus, blessedTea, guzzlingBonus };
+    const { useHighEnhancementCost, minLevel } = configOptions;
+    const optionsKey = JSON.stringify([enhancementParams, useHighEnhancementCost, minLevel]);
+
+    const unitValues = new Map(); // "itemHrid:level" -> value for this batch
+    const misses = [];
+
+    for (const { itemHrid, enhancementLevel = 0 } of items) {
+        const key = `${itemHrid}:${enhancementLevel}`;
+        if (unitValues.has(key)) continue;
+
+        // A key missing from priceMap is not the same as a null price, so mark it separately
+        const prices = getPriceKeys(itemHrid, enhancementLevel, gameData).map((priceKey) =>
+            priceKey in priceMap ? priceMap[priceKey] : '-'
+        );
+        const inputs = `${optionsKey}|${prices.join(',')}`;
+
+        const cached = unitValueCache.get(key);
+        if (cached && cached.inputs === inputs) {
+            unitValues.set(key, cached.value);
+        } else {
+            unitValues.set(key, null);
+            misses.push({ key, inputs, itemHrid, enhancementLevel });
+        }
+    }
+
+    if (misses.length > 0) {
+        const values = await calculateUnitValues(misses, priceMap, enhancementParams, configOptions, gameData);
+        misses.forEach(({ key, inputs }, index) => {
+            unitValues.set(key, values[index]);
+            unitValueCache.set(key, { inputs, value: values[index] });
+        });
+    }
+
+    return items.map(({ itemHrid, enhancementLevel = 0, count = 1 }) => {
+        return unitValues.get(`${itemHrid}:${enhancementLevel}`) * count;
+    });
+}
+
+/**
+ * Calculate per-unit values in the workers, sending only the data these items need
+ * @param {Array<{itemHrid: string, enhancementLevel: number}>} items - Items to value
+ * @param {Object} fullPriceMap - Price map for all items
+ * @param {Object} enhancementParams - Enhancement parameters read by the worker
+ * @param {Object} configOptions - Configuration options
+ * @param {Object} gameData - Game data
+ * @returns {Promise<number[]>} Values in same order as items
+ */
+async function calculateUnitValues(items, fullPriceMap, enhancementParams, configOptions, gameData) {
     const pool = await getWorkerPool();
 
-    // Prepare data for workers - need to include item details, material details, and actionDetailMap
-    const itemsWithDetails = items.map((item, index) => {
-        const itemDetails = gameData.itemDetailMap[item.itemHrid];
+    const actions = getPrimaryOutputActions(gameData.actionDetailMap);
+    const priceMap = {};
+    const actionDetailMap = {};
+    for (const { itemHrid, enhancementLevel } of items) {
+        for (const priceKey of getPriceKeys(itemHrid, enhancementLevel, gameData)) {
+            if (priceKey in fullPriceMap) {
+                priceMap[priceKey] = fullPriceMap[priceKey];
+            }
+        }
+        for (const hrid of getValuationDependencies(itemHrid, gameData).producedHrids) {
+            const action = actions.get(hrid);
+            if (action) {
+                actionDetailMap[hrid] = {
+                    outputItems: action.outputItems,
+                    inputItems: action.inputItems,
+                    upgradeItemHrid: action.upgradeItemHrid,
+                };
+            }
+        }
+    }
+
+    // Prepare data for workers
+    const itemsWithDetails = items.map(({ itemHrid, enhancementLevel }, index) => {
+        const itemDetails = gameData.itemDetailMap[itemHrid];
 
         // Include material item details for sellPrice fallback
         const allItemDetails = {};
-        if (itemDetails && itemDetails.enhancementCosts) {
-            for (const material of itemDetails.enhancementCosts) {
-                const materialDetail = gameData.itemDetailMap[material.itemHrid];
-                if (materialDetail) {
-                    allItemDetails[material.itemHrid] = {
-                        sellPrice: materialDetail.sellPrice,
-                        name: materialDetail.name,
-                    };
-                }
+        for (const material of itemDetails?.enhancementCosts || []) {
+            const materialDetail = gameData.itemDetailMap[material.itemHrid];
+            if (materialDetail) {
+                allItemDetails[material.itemHrid] = { sellPrice: materialDetail.sellPrice };
             }
         }
 
         return {
             itemIndex: index,
-            item,
+            item: { itemHrid, enhancementLevel, count: 1 },
             priceMap,
             useHighEnhancementCost: configOptions.useHighEnhancementCost,
             minLevel: configOptions.minLevel,
-            enhancementParams: configOptions.enhancementParams,
-            itemDetails: itemDetails ? { ...itemDetails, allItemDetails } : {},
-            actionDetailMap: gameData.actionDetailMap,
+            enhancementParams,
+            itemDetails: itemDetails
+                ? {
+                      itemLevel: itemDetails.itemLevel,
+                      enhancementCosts: itemDetails.enhancementCosts,
+                      protectionItemHrids: itemDetails.protectionItemHrids,
+                      allItemDetails,
+                  }
+                : {},
+            actionDetailMap,
         };
     });
 
@@ -551,9 +709,11 @@ export async function calculateItemValueBatch(items, priceMap, configOptions, ga
 }
 
 /**
- * Clear the worker cache
+ * Clear the cached item values
  */
 export async function clearItemValueCache() {
+    unitValueCache.clear();
+
     if (!workerPool) {
         return;
     }

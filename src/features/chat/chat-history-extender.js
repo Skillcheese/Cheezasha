@@ -25,6 +25,21 @@ const CSS = `
     .mwi-interactive { cursor: pointer; }
 `;
 
+const EVENTS_OF_INTEREST = [
+    'onClick',
+    'onContextMenu',
+    'onDoubleClick',
+    'onMouseEnter',
+    'onMouseLeave',
+    'onMouseOver',
+    'onMouseOut',
+    'onMouseDown',
+    'onMouseUp',
+];
+
+// React uses one randomly named __reactProps$ key for the whole page, remembered once seen
+let reactPropsKey = null;
+
 /**
  * Read React props off a DOM node via the __reactProps$ key.
  * @param {Element} domNode
@@ -32,8 +47,23 @@ const CSS = `
  */
 function getReactProps(domNode) {
     if (!domNode) return null;
+    if (reactPropsKey && reactPropsKey in domNode) return domNode[reactPropsKey];
+
     const key = Object.keys(domNode).find((k) => k.startsWith('__reactProps'));
-    return key ? domNode[key] : null;
+    if (!key) return null;
+    reactPropsKey = key;
+    return domNode[key];
+}
+
+/**
+ * Check whether a node added to or removed from the chat container is a message.
+ * @param {Node} node
+ * @returns {boolean}
+ */
+function isChatMessage(node) {
+    return (
+        node.nodeType === 1 && typeof node.className === 'string' && node.className.includes('ChatMessage_chatMessage')
+    );
 }
 
 /**
@@ -68,18 +98,6 @@ class ChatTabHandler {
     hydrateMessage(messageNode) {
         if (messageNode.dataset.mwiHydrated) return;
 
-        const eventsOfInterest = [
-            'onClick',
-            'onContextMenu',
-            'onDoubleClick',
-            'onMouseEnter',
-            'onMouseLeave',
-            'onMouseOver',
-            'onMouseOut',
-            'onMouseDown',
-            'onMouseUp',
-        ];
-
         [messageNode, ...messageNode.querySelectorAll('*')].forEach((el) => {
             const props = getReactProps(el);
             if (!props) return;
@@ -87,7 +105,7 @@ class ChatTabHandler {
             const handlers = {};
             let hasHandler = false;
 
-            eventsOfInterest.forEach((evtName) => {
+            EVENTS_OF_INTEREST.forEach((evtName) => {
                 if (typeof props[evtName] === 'function') {
                     handlers[evtName] = props[evtName];
                     hasHandler = true;
@@ -174,45 +192,51 @@ class ChatTabHandler {
      * @param {MutationRecord[]} mutations
      */
     _onMutation(mutations) {
-        const isAtBottom = this.container.scrollHeight - this.container.scrollTop - this.container.clientHeight < 50;
-        const maxHistory = this.getMaxHistory();
+        // A tab that isn't rendered has no scroll position, so don't force a layout to read it
+        const isRendered = this.container.checkVisibility?.() !== false;
+        const isAtBottom =
+            isRendered && this.container.scrollHeight - this.container.scrollTop - this.container.clientHeight < 50;
+
+        const evicted = document.createDocumentFragment();
 
         mutations.forEach((mut) => {
             mut.addedNodes.forEach((node) => {
-                if (node.nodeType === 1 && node.className?.includes('ChatMessage_chatMessage')) {
-                    this.hydrateMessage(node);
-                }
+                if (isChatMessage(node)) this.hydrateMessage(node);
             });
-
             mut.removedNodes.forEach((node) => {
-                if (
-                    node.nodeType === 1 &&
-                    node.className?.includes('ChatMessage_chatMessage') &&
-                    node !== this.bufferEl
-                ) {
-                    const clone = node.cloneNode(true);
-                    this.bufferEl.appendChild(clone);
-
-                    while (this.bufferEl.childElementCount > maxHistory) {
-                        const oldNode = this.bufferEl.firstChild;
-                        oldNode.querySelectorAll('[data-mwi-uid]').forEach((u) => {
-                            this.interactionCache.delete(u.getAttribute('data-mwi-uid'));
-                        });
-                        if (oldNode.hasAttribute('data-mwi-uid')) {
-                            this.interactionCache.delete(oldNode.getAttribute('data-mwi-uid'));
-                        }
-                        oldNode.remove();
-                    }
-                }
+                if (isChatMessage(node)) evicted.appendChild(node.cloneNode(true));
             });
-
-            if (this.container.firstChild !== this.bufferEl) {
-                this.container.prepend(this.bufferEl);
-            }
         });
+
+        if (evicted.childElementCount > 0) {
+            this.bufferEl.appendChild(evicted);
+            this._trimHistory();
+        }
+
+        if (this.container.firstChild !== this.bufferEl) {
+            this.container.prepend(this.bufferEl);
+        }
 
         if (isAtBottom) {
             this.container.scrollTop = this.container.scrollHeight;
+        }
+    }
+
+    /**
+     * Drop the oldest messages beyond the history limit, along with their cached handlers.
+     */
+    _trimHistory() {
+        const maxHistory = this.getMaxHistory();
+
+        while (this.bufferEl.childElementCount > maxHistory) {
+            const oldNode = this.bufferEl.firstChild;
+            oldNode.querySelectorAll('[data-mwi-uid]').forEach((u) => {
+                this.interactionCache.delete(u.getAttribute('data-mwi-uid'));
+            });
+            if (oldNode.hasAttribute('data-mwi-uid')) {
+                this.interactionCache.delete(oldNode.getAttribute('data-mwi-uid'));
+            }
+            oldNode.remove();
         }
     }
 

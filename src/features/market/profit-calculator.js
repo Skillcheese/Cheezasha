@@ -315,23 +315,40 @@ class ProfitCalculator {
      * @returns {number} Estimated price (0 if no crafting action found)
      */
     calculateCraftingCostFallback(itemHrid, getCachedPrice) {
-        const actionDetailMap = this.getActionDetailMap();
-        for (const action of Object.values(actionDetailMap)) {
-            if (!action.outputItems) continue;
-            const output = action.outputItems.find((o) => o.itemHrid === itemHrid);
-            if (!output) continue;
-            let totalCost = 0;
-            if (action.upgradeItemHrid) {
-                const price = getCachedPrice(action.upgradeItemHrid, { context: 'profit', side: 'buy' }) ?? 0;
-                totalCost += price;
-            }
-            for (const input of action.inputItems || []) {
-                const price = getCachedPrice(input.itemHrid, { context: 'profit', side: 'buy' }) ?? 0;
-                totalCost += price * (input.count || 1);
-            }
-            return totalCost / (output.count || 1);
+        const production = this.getProductionIndex().get(itemHrid);
+        if (!production) return 0;
+
+        const { action, output } = production;
+        let totalCost = 0;
+        if (action.upgradeItemHrid) {
+            const price = getCachedPrice(action.upgradeItemHrid, { context: 'profit', side: 'buy' }) ?? 0;
+            totalCost += price;
         }
-        return 0;
+        for (const input of action.inputItems || []) {
+            const price = getCachedPrice(input.itemHrid, { context: 'profit', side: 'buy' }) ?? 0;
+            totalCost += price * (input.count || 1);
+        }
+        return totalCost / (output.count || 1);
+    }
+
+    /**
+     * Get the first action producing each item, so lookups don't scan every action
+     * @returns {Map<string, {actionHrid: string, action: Object, output: Object}>} Keyed by item HRID
+     */
+    getProductionIndex() {
+        const actionDetailMap = this.getActionDetailMap();
+        if (this._productionIndexSource !== actionDetailMap) {
+            this._productionIndex = new Map();
+            for (const [actionHrid, action] of Object.entries(actionDetailMap)) {
+                for (const output of action.outputItems || []) {
+                    if (!this._productionIndex.has(output.itemHrid)) {
+                        this._productionIndex.set(output.itemHrid, { actionHrid, action, output });
+                    }
+                }
+            }
+            this._productionIndexSource = actionDetailMap;
+        }
+        return this._productionIndex;
     }
 
     /**
@@ -340,23 +357,8 @@ class ProfitCalculator {
      * @returns {Object|null} Action output data or null
      */
     findProductionAction(itemHrid) {
-        const actionDetailMap = this.getActionDetailMap();
-
-        // Search through all actions for one that produces this item
-        for (const [actionHrid, action] of Object.entries(actionDetailMap)) {
-            if (action.outputItems) {
-                for (const output of action.outputItems) {
-                    if (output.itemHrid === itemHrid) {
-                        return {
-                            actionHrid,
-                            ...output,
-                        };
-                    }
-                }
-            }
-        }
-
-        return null;
+        const production = this.getProductionIndex().get(itemHrid);
+        return production ? { actionHrid: production.actionHrid, ...production.output } : null;
     }
 
     /**

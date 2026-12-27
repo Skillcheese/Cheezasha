@@ -13,9 +13,10 @@
  * spawning at full HP register as an increase and are ignored, so kills
  * and respawns never get counted as negative damage.
  *
- * A separate low-frequency interval only re-renders the DPS text (time
- * keeps moving even between hits) and repositions the panel — it never
- * touches the damage totals.
+ * Rendering is separate: hits and a low-frequency interval (time keeps
+ * moving even between hits) only request a refresh of the DPS text and panel
+ * position, which happens at most once per animation frame — and so not at
+ * all while the tab is hidden. It never touches the damage totals.
  */
 
 import config from '../../core/config.js';
@@ -32,6 +33,17 @@ const COMBAT_UNIT_SELECTOR = '[class*="CombatUnit_combatUnit"]';
 const HP_VALUE_SELECTOR = '[class*="HitpointsBar_hpValue"]';
 const DISPLAY_REFRESH_MS = 1000;
 
+/**
+ * Set an element's text, leaving the DOM alone when it already matches
+ * @param {Element|null} element
+ * @param {string} text
+ */
+function setText(element, text) {
+    if (element && element.textContent !== text) {
+        element.textContent = text;
+    }
+}
+
 class DpsCalculator {
     constructor() {
         this.initialized = false;
@@ -42,6 +54,9 @@ class DpsCalculator {
         this.newBattleHandler = null;
         this.onActionsUpdated = null;
         this.timerRegistry = null;
+        this.refreshFrame = null; // Pending animation frame of _requestRefresh()
+        this.playersArea = null; // Cached while it stays in the document
+        this.panelPosition = null; // Last position written to the panel
 
         this.combatActive = false;
         this.prevMonsterHp = [];
@@ -77,7 +92,7 @@ class DpsCalculator {
         );
 
         this.timerRegistry = createTimerRegistry();
-        this.timerRegistry.registerInterval(setInterval(() => this._refreshDisplay(), DISPLAY_REFRESH_MS));
+        this.timerRegistry.registerInterval(setInterval(() => this._requestRefresh(), DISPLAY_REFRESH_MS));
 
         // domObserver.onClass only fires for elements inserted after this point —
         // if the page loads/refreshes while combat is already on screen, the
@@ -117,7 +132,7 @@ class DpsCalculator {
         this.battleDamage = 0;
         this.battleStartTime = Date.now();
         this.prevMonsterHp = [];
-        this._refreshDisplay();
+        this._requestRefresh();
     }
 
     _onActionsUpdated(data) {
@@ -173,9 +188,17 @@ class DpsCalculator {
     _positionPanel(battleArea, unit, el) {
         const battleRect = battleArea.getBoundingClientRect();
         const unitRect = unit.getBoundingClientRect();
-        el.style.left = `${unitRect.left - battleRect.left}px`;
-        el.style.top = `${unitRect.bottom - battleRect.top + 6}px`;
-        el.style.width = `${unitRect.width}px`;
+        const left = `${unitRect.left - battleRect.left}px`;
+        const top = `${unitRect.bottom - battleRect.top + 6}px`;
+        const width = `${unitRect.width}px`;
+
+        const position = `${left} ${top} ${width}`;
+        if (position === this.panelPosition) return;
+        this.panelPosition = position;
+
+        el.style.left = left;
+        el.style.top = top;
+        el.style.width = width;
     }
 
     _buildPanel() {
@@ -183,6 +206,7 @@ class DpsCalculator {
 
         const el = document.createElement('div');
         el.id = PANEL_ID;
+        this.panelPosition = null;
         el.style.cssText = `
             position: absolute;
             padding: 4px 8px;
@@ -251,16 +275,29 @@ class DpsCalculator {
         });
         this.prevMonsterHp.length = units.length;
 
-        if (dealt) this._refreshDisplay();
+        if (dealt) this._requestRefresh();
+    }
+
+    // Refreshes the display on the next animation frame. Measuring the panel's
+    // position forces a layout, so any number of hits share a single refresh.
+    _requestRefresh() {
+        if (!this.combatActive || this.refreshFrame !== null) return;
+        this.refreshFrame = requestAnimationFrame(() => {
+            this.refreshFrame = null;
+            this._refreshDisplay();
+        });
     }
 
     _refreshDisplay() {
         if (!this.combatActive) return;
 
+        if (!this.playersArea?.isConnected) {
+            this.playersArea = document.querySelector(`[class*="${PLAYERS_AREA_SELECTOR}"]`);
+        }
+
         const el = document.getElementById(PANEL_ID);
-        const playersArea = document.querySelector(`[class*="${PLAYERS_AREA_SELECTOR}"]`);
-        const unit = playersArea?.querySelector(COMBAT_UNIT_SELECTOR);
-        const battleArea = playersArea?.closest(BATTLE_AREA_SELECTOR);
+        const unit = this.playersArea?.querySelector(COMBAT_UNIT_SELECTOR);
+        const battleArea = this.playersArea?.closest(BATTLE_AREA_SELECTOR);
         if (el && unit && battleArea) {
             this._positionPanel(battleArea, unit, el);
         }
@@ -281,8 +318,8 @@ class DpsCalculator {
 
         const line1 = el.querySelector('.mwi-dps-line1');
         const line2 = el.querySelector('.mwi-dps-line2');
-        if (line1) line1.textContent = `DPS ${dps.toFixed(1)}`;
-        if (line2) line2.textContent = `Total DPS ${totalDps.toFixed(1)}`;
+        setText(line1, `DPS ${dps.toFixed(1)}`);
+        setText(line2, `Total DPS ${totalDps.toFixed(1)}`);
     }
 
     disable() {
@@ -307,6 +344,11 @@ class DpsCalculator {
             this.hpObserver = null;
         }
         this.observedMonstersArea = null;
+        if (this.refreshFrame !== null) {
+            cancelAnimationFrame(this.refreshFrame);
+            this.refreshFrame = null;
+        }
+        this.playersArea = null;
         if (this.timerRegistry) {
             this.timerRegistry.clearAll();
             this.timerRegistry = null;

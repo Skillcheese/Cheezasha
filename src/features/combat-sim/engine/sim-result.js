@@ -144,22 +144,18 @@ class SimResult {
         this.encounters++;
     }
 
+    /**
+     * Count one attack.
+     * @param {Object} source
+     * @param {Object} target
+     * @param {string} ability
+     * @param {number|'miss'} hit - Damage dealt, or 'miss'
+     */
     addAttack(source, target, ability, hit) {
-        if (!this.attacks[source.hrid]) {
-            this.attacks[source.hrid] = {};
-        }
-        if (!this.attacks[source.hrid][target.hrid]) {
-            this.attacks[source.hrid][target.hrid] = {};
-        }
-        if (!this.attacks[source.hrid][target.hrid][ability]) {
-            this.attacks[source.hrid][target.hrid][ability] = {};
-        }
-
-        if (!this.attacks[source.hrid][target.hrid][ability][hit]) {
-            this.attacks[source.hrid][target.hrid][ability][hit] = 0;
-        }
-
-        this.attacks[source.hrid][target.hrid][ability][hit] += 1;
+        const byTarget = (this.attacks[source.hrid] ??= {});
+        const byAbility = (byTarget[target.hrid] ??= {});
+        const counts = (byAbility[ability] ??= { hit: 0, miss: 0 });
+        counts[hit === 'miss' ? 'miss' : 'hit'] += 1;
 
         if (hit !== 'miss') {
             this.totalDamageDealt[source.hrid] = (this.totalDamageDealt[source.hrid] || 0) + hit;

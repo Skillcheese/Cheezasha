@@ -21,10 +21,21 @@ import marketAPI from '../../api/marketplace.js';
 const _costCache = new Map();
 const _chainTimeCache = new Map();
 
-marketAPI.on(() => {
+// Cached values also depend on artisan tea, gear and custom prices, which send no market update
+const CACHE_MAX_AGE_MS = 2 * 60 * 1000;
+let _cachesClearedAt = 0;
+
+function clearCaches() {
     _costCache.clear();
     _chainTimeCache.clear();
-});
+    _cachesClearedAt = Date.now();
+}
+
+function clearStaleCaches() {
+    if (Date.now() - _cachesClearedAt > CACHE_MAX_AGE_MS) clearCaches();
+}
+
+marketAPI.on(clearCaches);
 
 /**
  * Calculate optimal enhancement path for an item
@@ -546,6 +557,7 @@ export function getRealisticBaseItemPrice(itemHrid) {
  */
 export function getProductionCost(itemHrid, mode = 'ask') {
     const cacheKey = `${itemHrid}|${mode}`;
+    clearStaleCaches();
     if (_costCache.has(cacheKey)) return _costCache.get(cacheKey);
     const result = _computeProductionCost(itemHrid, mode);
     _costCache.set(cacheKey, result);
@@ -632,6 +644,7 @@ function _computeProductionCost(itemHrid, mode = 'ask') {
  * @returns {number} Total chain time in seconds (base times, no speed bonuses applied)
  */
 export function getProductionChainTime(itemHrid) {
+    clearStaleCaches();
     if (_chainTimeCache.has(itemHrid)) return _chainTimeCache.get(itemHrid);
     const result = _computeProductionChainTime(itemHrid);
     _chainTimeCache.set(itemHrid, result);

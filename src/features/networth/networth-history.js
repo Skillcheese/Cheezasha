@@ -62,6 +62,10 @@ class NetworthHistory {
         if (!this.networthFeature?.currentData) return;
         if (!this.characterId) return;
 
+        await this.networthFeature.refreshIfHeldBack();
+        // The feature can be turned off or the character switched during the recalculation
+        if (!this.networthFeature?.currentData || !this.characterId) return;
+
         const data = this.networthFeature.currentData;
 
         const snapshot = {

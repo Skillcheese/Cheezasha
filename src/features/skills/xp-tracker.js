@@ -308,7 +308,7 @@ class XPTracker {
             }
         });
 
-        storage.set(`xpHistory_${this.characterId}`, this.xpHistory, STORE_NAME);
+        storage.setThrottled(`xpHistory_${this.characterId}`, this.xpHistory, STORE_NAME);
 
         this._scheduleUpdateNavBars();
     }
@@ -368,22 +368,31 @@ class XPTracker {
             const stats = calcStats(history);
             const rate = COMBAT_SKILL_IDS.has(skillId) ? this._calcSessionRate(skillId) : stats.lastXPH;
 
-            // Remove existing rate span (may be inline or standalone)
-            navEl.querySelector('.mwi-xp-rate')?.remove();
+            let rateSpan = navEl.querySelector('.mwi-xp-rate');
+            if (rate <= 0) {
+                rateSpan?.remove();
+                return;
+            }
 
-            if (rate <= 0) return;
+            if (!rateSpan) {
+                rateSpan = document.createElement('span');
+                rateSpan.className = 'mwi-xp-rate';
+            }
 
             const rateText = `${formatKMB(rate)} xp/h`;
-            const rateSpan = document.createElement('span');
-            rateSpan.className = 'mwi-xp-rate';
-            rateSpan.textContent = rateText;
-            rateSpan.style.cssText = `
-                font-size: 11px;
-                color: ${config.COLOR_XP_RATE};
-                font-weight: 600;
-                pointer-events: none;
-                white-space: nowrap;
-            `;
+            if (rateSpan.textContent !== rateText) {
+                rateSpan.textContent = rateText;
+            }
+            if (rateSpan.dataset.color !== config.COLOR_XP_RATE) {
+                rateSpan.dataset.color = config.COLOR_XP_RATE;
+                rateSpan.style.cssText = `
+                    font-size: 11px;
+                    color: ${config.COLOR_XP_RATE};
+                    font-weight: 600;
+                    pointer-events: none;
+                    white-space: nowrap;
+                `;
+            }
 
             // Always place inline in a flex row — create the container if XP Left feature is off
             let remainingXPEl = navEl.querySelector('.mwi-remaining-xp');
@@ -409,7 +418,9 @@ class XPTracker {
             remainingXPEl.style.display = 'flex';
             remainingXPEl.style.justifyContent = 'center';
             remainingXPEl.style.gap = '6px';
-            remainingXPEl.appendChild(rateSpan);
+            if (rateSpan.parentNode !== remainingXPEl) {
+                remainingXPEl.appendChild(rateSpan);
+            }
         });
     }
 

@@ -272,12 +272,11 @@ class EnhancementTracker {
     }
 
     /**
-     * Track material costs for current session
+     * Track material costs for current session (in memory; the caller saves once per attempt)
      * @param {string} itemHrid - Material item HRID
      * @param {number} count - Quantity used
-     * @returns {Promise<void>}
      */
-    async trackMaterialCost(itemHrid, count) {
+    trackMaterialCost(itemHrid, count) {
         const session = this.getCurrentSession();
         if (!session) return;
 
@@ -286,34 +285,29 @@ class EnhancementTracker {
         const unitCost = priceData ? priceData.ask || priceData.bid || 0 : 0;
 
         addMaterialCost(session, itemHrid, count, unitCost);
-        await saveSessions(this.sessions);
     }
 
     /**
-     * Track coin cost for current session
+     * Track coin cost for current session (in memory; the caller saves once per attempt)
      * @param {number} amount - Coin amount spent
-     * @returns {Promise<void>}
      */
-    async trackCoinCost(amount) {
+    trackCoinCost(amount) {
         const session = this.getCurrentSession();
         if (!session) return;
 
         addCoinCost(session, amount);
-        await saveSessions(this.sessions);
     }
 
     /**
-     * Track protection item cost for current session
+     * Track protection item cost for current session (in memory; the caller saves once per attempt)
      * @param {string} protectionItemHrid - Protection item HRID
      * @param {number} cost - Protection item cost
-     * @returns {Promise<void>}
      */
-    async trackProtectionCost(protectionItemHrid, cost) {
+    trackProtectionCost(protectionItemHrid, cost) {
         const session = this.getCurrentSession();
         if (!session) return;
 
         addProtectionCost(session, protectionItemHrid, cost);
-        await saveSessions(this.sessions);
     }
 
     /**

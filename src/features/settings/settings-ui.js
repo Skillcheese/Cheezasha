@@ -12,7 +12,7 @@ import storage from '../../core/storage.js';
 import settingsCSS from './settings-styles.css?raw';
 import marketAPI from '../../api/marketplace.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
+import { createTimerRegistry, createCoalescedCallback } from '../../utils/timer-registry.js';
 import scrollSimulatorUI from '../combat/scroll-simulator-ui.js';
 import ironCowMode, { IRON_COW_SETTINGS } from './iron-cow-mode.js';
 import { getDetectedGearSettings, getEnhancingParams } from '../../utils/enhancement-config.js';
@@ -158,7 +158,7 @@ class SettingsUI {
                 return;
             }
 
-            const onMutation = (_mutations) => {
+            const panelCheck = createCoalescedCallback(() => {
                 // Look for the settings tabs container
                 const tabsContainer = document.querySelector('div[class*="SettingsPanel_tabsComponentContainer"]');
 
@@ -179,23 +179,22 @@ class SettingsUI {
 
                     // Keep observer running - panel might be removed/re-added if user navigates away and back
                 }
-            };
+            });
 
             // Observe the main game panel for changes
             const gamePanel = document.querySelector('div[class*="GamePage_gamePanel"]');
-            if (gamePanel) {
-                this.settingsObserverCleanup = createMutationWatcher(gamePanel, onMutation, {
-                    childList: true,
-                    subtree: true,
-                });
-            } else {
+            if (!gamePanel) {
                 // Fallback: observe entire body if game panel not found (Firefox timing issue)
                 console.warn('[Cheezasha Settings] Could not find game panel, observing body instead');
-                this.settingsObserverCleanup = createMutationWatcher(document.body, onMutation, {
-                    childList: true,
-                    subtree: true,
-                });
             }
+            const unwatch = createMutationWatcher(gamePanel || document.body, panelCheck.schedule, {
+                childList: true,
+                subtree: true,
+            });
+            this.settingsObserverCleanup = () => {
+                unwatch();
+                panelCheck.cancel();
+            };
 
             // Store observer reference (for compatibility with existing cleanup path)
             this.settingsObserver = null;

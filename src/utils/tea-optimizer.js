@@ -699,12 +699,32 @@ function findProcessingConversion(itemHrid, gameData) {
     return null;
 }
 
+// actionDetailMap (static game data) → Map of action type → [hrid, action] entries
+const actionEntriesByType = new WeakMap();
+
 /**
- * Get all actions for a skill that the player can do
- * @param {string} skillName - Skill name
- * @param {number} playerLevel - Player's skill level
- * @returns {Array<Object>} Array of action details
+ * Get all [hrid, action] entries of one action type, in game data order.
+ * @param {Object} actionDetailMap
+ * @param {string} actionType
+ * @returns {Array<[string, Object]>}
  */
+function getActionEntries(actionDetailMap, actionType) {
+    let byType = actionEntriesByType.get(actionDetailMap);
+    if (!byType) {
+        byType = new Map();
+        for (const entry of Object.entries(actionDetailMap)) {
+            const entries = byType.get(entry[1].type);
+            if (entries) {
+                entries.push(entry);
+            } else {
+                byType.set(entry[1].type, [entry]);
+            }
+        }
+        actionEntriesByType.set(actionDetailMap, byType);
+    }
+    return byType.get(actionType) || [];
+}
+
 /**
  * Get all actions for a skill, separating available from excluded
  * @param {string} skillName - Skill name
@@ -721,8 +741,7 @@ function getActionsForSkill(skillName, playerLevel, selectedActionHrids = null) 
     const available = [];
     const excluded = [];
 
-    for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-        if (action.type !== actionType) continue;
+    for (const [hrid, action] of getActionEntries(gameData.actionDetailMap, actionType)) {
         if (selectedActionHrids && !selectedActionHrids.has(hrid)) continue;
 
         const requiredLevel = action.levelRequirement?.level || 1;
@@ -750,8 +769,7 @@ export function getSkillActionsForDisplay(skillName, playerLevel) {
     if (!actionType) return [];
 
     const result = [];
-    for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-        if (action.type !== actionType) continue;
+    for (const [hrid, action] of getActionEntries(gameData.actionDetailMap, actionType)) {
         const requiredLevel = action.levelRequirement?.level || 1;
         result.push({ hrid, name: action.name, requiredLevel, available: playerLevel >= requiredLevel });
     }
@@ -1219,10 +1237,11 @@ function isAlchemyActionEligible(actionType, itemDetail) {
  * Compute Coinify/Decompose/Transmute rates for every alchemizable item at or below the player's
  * level, each with its own optimal tea combo — unlike other skills' single action-list loop,
  * alchemy's "actions" are per-item, so every eligible item/action-type pair is evaluated.
+ * Yields after each pair so long runs can be time-sliced; the array is the return value.
  * @returns {Array<{name: string, hrid: string, actionType: string, requiredLevel: number,
  *  xpPerHour: number, profitPerHour: number, teaHrids: Array<string>}>}
  */
-function getAlchemyActionRates(
+function* iterateAlchemyActionRates(
     playerLevel,
     goal,
     equipment,
@@ -1242,6 +1261,8 @@ function getAlchemyActionRates(
 
         for (const actionType of ALCHEMY_ACTION_TYPES) {
             if (!isAlchemyActionEligible(actionType, detail)) continue;
+
+            yield;
 
             const alchemyContext = { actionType, itemHrid };
             const optimalResult = findOptimalTeas(
@@ -1430,6 +1451,25 @@ export function scoreEquipmentSetup(
  * @returns {Array<{name: string, hrid: string, requiredLevel: number, xpPerHour: number, profitPerHour: number, teaHrids: Array<string>}>}
  */
 export function getSkillActionRates(skillName, playerLevel, goal, globalBestProfit = null, overrides = null) {
+    return runToCompletion(iterateSkillActionRates(skillName, playerLevel, goal, globalBestProfit, overrides));
+}
+
+/**
+ * Drain a generator synchronously.
+ * @param {Generator} iterator
+ * @returns {*} The generator's return value
+ */
+function runToCompletion(iterator) {
+    let step = iterator.next();
+    while (!step.done) step = iterator.next();
+    return step.value;
+}
+
+/**
+ * Generator behind {@link getSkillActionRates}: yields after each action so long runs can be
+ * time-sliced; the rates array is the return value.
+ */
+function* iterateSkillActionRates(skillName, playerLevel, goal, globalBestProfit, overrides) {
     const normalizedSkill = skillName.toLowerCase();
     const isGathering = GATHERING_SKILLS.includes(normalizedSkill);
     const isProduction = PRODUCTION_SKILLS.includes(normalizedSkill);
@@ -1452,7 +1492,7 @@ export function getSkillActionRates(skillName, playerLevel, goal, globalBestProf
     const calcContext = { equipment, itemDetailMap: gameData.itemDetailMap };
 
     if (normalizedSkill === 'alchemy') {
-        return getAlchemyActionRates(
+        return yield* iterateAlchemyActionRates(
             playerLevel,
             goal,
             equipment,
@@ -1465,11 +1505,11 @@ export function getSkillActionRates(skillName, playerLevel, goal, globalBestProf
     }
 
     const results = [];
-    for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-        if (action.type !== actionType) continue;
-
+    for (const [hrid, action] of getActionEntries(gameData.actionDetailMap, actionType)) {
         const requiredLevel = action.levelRequirement?.level || 1;
         if (playerLevel < requiredLevel) continue;
+
+        yield;
 
         // Optimize teas per action, not per skill-average — a combo that's best in aggregate can
         // easily be beaten, for one specific action, by a different combo (e.g. gourmet/artisan
@@ -1521,7 +1561,10 @@ const GLOBAL_BEST_PROFIT_CACHE_TTL_MS = 5 * 60 * 1000;
 let globalProfitAnchorCache = { value: null, expiresAt: 0 };
 let globalProfitAnchorRefreshPending = false;
 
-function computeGlobalProfitAnchor() {
+// Longest main-thread block of the background anchor search before it yields to the page
+const ANCHOR_SLICE_MS = 8;
+
+function* iterateGlobalProfitAnchor() {
     const skills = dataManager.getSkills();
     const allEntries = [];
     for (const skillName of [...GATHERING_SKILLS, ...PRODUCTION_SKILLS]) {
@@ -1533,7 +1576,7 @@ function computeGlobalProfitAnchor() {
                 break;
             }
         }
-        const rates = getSkillActionRates(skillName, playerLevel, 'gold');
+        const rates = yield* iterateSkillActionRates(skillName, playerLevel, 'gold', null, null);
         for (const r of rates) {
             if (r.profitPerHour > 0) {
                 allEntries.push({ profitPerHour: r.profitPerHour, xpPerHour: r.xpPerHour, name: r.name, hrid: r.hrid });
@@ -1551,6 +1594,31 @@ function computeGlobalProfitAnchor() {
 }
 
 /**
+ * Recompute the anchor in the background, in slices short enough not to drop frames.
+ */
+async function refreshGlobalProfitAnchor() {
+    try {
+        const characterId = dataManager.getCurrentCharacterId?.();
+        const iterator = iterateGlobalProfitAnchor();
+        let step;
+        do {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            // A mix of two characters' levels and gear would be meaningless; the next call restarts
+            if (dataManager.getCurrentCharacterId?.() !== characterId) return;
+            const sliceEnd = performance.now() + ANCHOR_SLICE_MS;
+            do {
+                step = iterator.next();
+            } while (!step.done && performance.now() < sliceEnd);
+        } while (!step.done);
+        globalProfitAnchorCache = { value: step.value, expiresAt: Date.now() + GLOBAL_BEST_PROFIT_CACHE_TTL_MS };
+    } catch (error) {
+        console.error('[TeaOptimizer] Global profit anchor refresh failed:', error);
+    } finally {
+        globalProfitAnchorRefreshPending = false;
+    }
+}
+
+/**
  * Returns the cached anchor immediately (stale or not) and kicks off a background recompute if
  * the cache is stale, rather than blocking the caller — callers on the action-completion display
  * path can't afford to wait on a ~600ms synchronous search.
@@ -1561,11 +1629,7 @@ export function getGlobalProfitAnchor() {
 
     if (!isFresh && !globalProfitAnchorRefreshPending) {
         globalProfitAnchorRefreshPending = true;
-        setTimeout(() => {
-            globalProfitAnchorRefreshPending = false;
-            const result = computeGlobalProfitAnchor();
-            globalProfitAnchorCache = { value: result, expiresAt: Date.now() + GLOBAL_BEST_PROFIT_CACHE_TTL_MS };
-        }, 0);
+        refreshGlobalProfitAnchor();
     }
 
     return globalProfitAnchorCache.value;

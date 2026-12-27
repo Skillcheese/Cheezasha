@@ -266,9 +266,9 @@ function getEnhancementMaterials(itemHrid) {
  * Track material costs for current attempt
  * Based on Ultimate Enhancement Tracker's trackMaterialCosts function
  * @param {string} itemHrid - Item HRID
- * @returns {Promise<{materialCost: number, coinCost: number}>}
+ * @returns {{materialCost: number, coinCost: number}}
  */
-async function trackMaterialCosts(itemHrid) {
+function trackMaterialCosts(itemHrid) {
     const materials = getEnhancementMaterials(itemHrid) || [];
     let materialCost = 0;
     let coinCost = 0;
@@ -278,10 +278,10 @@ async function trackMaterialCosts(itemHrid) {
         if (resourceHrid.includes('/items/coin')) {
             // Track coins for THIS ATTEMPT ONLY
             coinCost = count; // Coins are 1:1 value
-            await enhancementTracker.trackCoinCost(count);
+            enhancementTracker.trackCoinCost(count);
         } else {
             // Track material costs
-            await enhancementTracker.trackMaterialCost(resourceHrid, count);
+            enhancementTracker.trackMaterialCost(resourceHrid, count);
             // Add to material cost total
             const priceData = marketAPI.getPrice(resourceHrid, 0);
             const unitCost = priceData ? priceData.ask || priceData.bid || 0 : 0;
@@ -395,7 +395,7 @@ async function handleEnhancementResult(action, _data) {
         const adjustedCount = calculateAdjustedAttemptCount(currentSession);
 
         // Track costs for EVERY attempt (including first)
-        const { materialCost: _materialCost, coinCost: _coinCost } = await trackMaterialCosts(itemHrid);
+        const { materialCost: _materialCost, coinCost: _coinCost } = trackMaterialCosts(itemHrid);
 
         // Get previous level from lastAttempt
         const previousLevel = currentSession.lastAttempt?.level ?? currentSession.startLevel;
@@ -429,7 +429,7 @@ async function handleEnhancementResult(action, _data) {
                     protectionCost = protectionItem?.vendorSellPrice || 0;
                 }
 
-                await enhancementTracker.trackProtectionCost(protectionItemHrid, protectionCost);
+                enhancementTracker.trackProtectionCost(protectionItemHrid, protectionCost);
             }
         }
 
@@ -457,25 +457,26 @@ async function handleEnhancementResult(action, _data) {
         // Record the result and track XP
         // Skip on the first attempt of a newly created session — we don't have a reliable
         // baseline level yet, but lastAttempt is still set so the next attempt works correctly.
-        if (!justCreatedNewSession) {
-            if (wasSuccess) {
-                const xpGain = calculateSuccessXP(previousLevel, itemHrid);
-                currentSession.totalXP += xpGain;
+        // Recording also saves the costs tracked above; attempts that aren't recorded save them here.
+        if (justCreatedNewSession || (!wasSuccess && !wasFailure)) {
+            await enhancementTracker.saveSessions();
+        } else if (wasSuccess) {
+            const xpGain = calculateSuccessXP(previousLevel, itemHrid);
+            currentSession.totalXP += xpGain;
 
-                await enhancementTracker.recordSuccess(previousLevel, newLevel);
-                enhancementUI.scheduleUpdate(); // Update UI after success
+            await enhancementTracker.recordSuccess(previousLevel, newLevel);
+            enhancementUI.scheduleUpdate(); // Update UI after success
 
-                // Check if we've reached target
-                if (newLevel >= currentSession.targetLevel) {
-                    // Target reached - session will auto-complete on next UI update
-                }
-            } else if (wasFailure) {
-                const xpGain = calculateFailureXP(previousLevel, itemHrid);
-                currentSession.totalXP += xpGain;
-
-                await enhancementTracker.recordFailure(previousLevel, newLevel);
-                enhancementUI.scheduleUpdate(); // Update UI after failure
+            // Check if we've reached target
+            if (newLevel >= currentSession.targetLevel) {
+                // Target reached - session will auto-complete on next UI update
             }
+        } else {
+            const xpGain = calculateFailureXP(previousLevel, itemHrid);
+            currentSession.totalXP += xpGain;
+
+            await enhancementTracker.recordFailure(previousLevel, newLevel);
+            enhancementUI.scheduleUpdate(); // Update UI after failure
         }
         // Note: If newLevel === previousLevel (and not 0->0), we track costs but don't record attempt
         // This happens with protection items that prevent level decrease

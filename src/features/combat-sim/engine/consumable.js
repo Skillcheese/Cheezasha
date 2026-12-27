@@ -17,6 +17,8 @@ class Consumable {
         this.manapointRestore = gameConsumable.consumableDetail.manapointRestore;
         this.recoveryDuration = gameConsumable.consumableDetail.recoveryDuration;
         this.catagoryHrid = gameConsumable.categoryHrid;
+        this.isFood = this.catagoryHrid.includes('food');
+        this.isDrink = this.catagoryHrid.includes('drink');
 
         this.buffs = [];
         if (gameConsumable.consumableDetail.buffs) {
@@ -56,7 +58,7 @@ class Consumable {
             return false;
         }
         let consumableHaste;
-        if (this.catagoryHrid.includes('food')) {
+        if (this.isFood) {
             consumableHaste = source.combatDetails.combatStats.foodHaste;
         } else {
             consumableHaste = source.combatDetails.combatStats.drinkConcentration;
@@ -74,14 +76,13 @@ class Consumable {
             return true;
         }
 
-        let shouldTrigger = true;
         for (const trigger of this.triggers) {
             if (!trigger.isActive(source, target, friendlies, enemies, currentTime)) {
-                shouldTrigger = false;
+                return false;
             }
         }
 
-        return shouldTrigger;
+        return true;
     }
 }
 

@@ -17,9 +17,70 @@ const DUNGEON_MAX_WAVES = {
     '/actions/combat/constellation_temple': 50,
 };
 
+// Returned by getRunsSnapshot() while nothing is stored (one instance, so it compares as unchanged)
+const NO_RUNS = Object.freeze([]);
+
+const RUNS_CHANGED_CHANNEL = 'cheezasha-dungeon-runs-changed';
+
 class DungeonTrackerStorage {
     constructor() {
         this.unifiedStoreName = 'unifiedRuns'; // Unified storage for all runs
+        this.runsSnapshot = null; // Stored runs as last read for display, null when out of date
+        this.runsRevision = 0; // Bumped on every change, to spot reads that raced with a write
+        this.changeChannel = null; // Tells other tabs of the game that the stored runs changed
+    }
+
+    /**
+     * Open the channel that keeps the snapshot in step with other tabs
+     * @returns {BroadcastChannel|null} Channel, or null if unsupported
+     */
+    getChangeChannel() {
+        if (!this.changeChannel && typeof BroadcastChannel !== 'undefined') {
+            this.changeChannel = new BroadcastChannel(RUNS_CHANGED_CHANNEL);
+            this.changeChannel.onmessage = () => this.invalidateRunsSnapshot();
+        }
+        return this.changeChannel;
+    }
+
+    /**
+     * Mark the snapshot as out of date
+     */
+    invalidateRunsSnapshot() {
+        this.runsRevision++;
+        this.runsSnapshot = null;
+    }
+
+    /**
+     * Get all runs for display, reading storage only if they changed since the last call.
+     * Returns the same array instance until the runs change, so callers can compare instances.
+     * The array is shared: copy it before sorting or modifying. Code that writes runs back
+     * must start from getAllRuns() instead, which always reads storage.
+     * @returns {Promise<Array>} All runs (read-only)
+     */
+    async getRunsSnapshot() {
+        this.getChangeChannel();
+
+        while (!this.runsSnapshot) {
+            const revision = this.runsRevision;
+            const runs = await storage.getJSON('allRuns', this.unifiedStoreName, null);
+            if (revision !== this.runsRevision) continue; // Changed while reading, read again
+            if (runs === null) return NO_RUNS; // Nothing stored, or storage not available yet
+            this.runsSnapshot = runs;
+        }
+
+        return this.runsSnapshot;
+    }
+
+    /**
+     * Replace all stored runs. Every write must go through here so displays see the change.
+     * @param {Array} runs - Complete list of runs
+     * @returns {Promise<boolean>} Success status
+     */
+    async saveAllRuns(runs) {
+        const success = await storage.setJSON('allRuns', runs, this.unifiedStoreName, true);
+        this.invalidateRunsSnapshot();
+        this.getChangeChannel()?.postMessage('changed');
+        return success;
     }
 
     /**
@@ -228,7 +289,7 @@ class DungeonTrackerStorage {
         allRuns.splice(indexInAllRuns, 1);
 
         // Save updated list
-        return storage.setJSON('allRuns', allRuns, this.unifiedStoreName, true);
+        return this.saveAllRuns(allRuns);
     }
 
     /**
@@ -245,7 +306,7 @@ class DungeonTrackerStorage {
         const filteredRuns = allRuns.filter((r) => !(r.dungeonHrid === dungeonHrid && r.tier === tier));
 
         // Save back the filtered list
-        return storage.setJSON('allRuns', filteredRuns, this.unifiedStoreName, true);
+        return this.saveAllRuns(filteredRuns);
     }
 
     /**
@@ -345,7 +406,7 @@ class DungeonTrackerStorage {
             allRuns.unshift(unifiedRun);
 
             // Save to unified storage
-            await storage.setJSON('allRuns', allRuns, this.unifiedStoreName, true);
+            await this.saveAllRuns(allRuns);
 
             return true;
         }
@@ -354,7 +415,7 @@ class DungeonTrackerStorage {
     }
 
     /**
-     * Get all runs (unfiltered)
+     * Get all runs (unfiltered), as a fresh copy the caller may modify
      * @returns {Promise<Array>} All runs
      */
     async getAllRuns() {
@@ -411,7 +472,7 @@ class DungeonTrackerStorage {
         if (outlierIndices.size === 0) return 0;
 
         const cleaned = allRuns.filter((_, i) => !outlierIndices.has(i));
-        await storage.setJSON('allRuns', cleaned, this.unifiedStoreName, true);
+        await this.saveAllRuns(cleaned);
         console.log(`[DungeonTrackerStorage] Scrubbed ${outlierIndices.size} outlier run(s) from storage`);
         return outlierIndices.size;
     }

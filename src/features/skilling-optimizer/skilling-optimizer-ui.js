@@ -7,6 +7,7 @@
 
 import config from '../../core/config.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
+import { createCoalescedCallback } from '../../utils/timer-registry.js';
 import {
     calculateSkillPerformance,
     getOptimizableActions,
@@ -101,10 +102,15 @@ class SkillingSimulatorUI {
 
     initialize() {
         this.currentLevel = getPlayerSkillLevel(this.currentSkill);
-        this.watcher = createMutationWatcher(document.body, () => this._tryInjectTabButton(), {
+        const tabCheck = createCoalescedCallback(() => this._tryInjectTabButton());
+        const unwatch = createMutationWatcher(document.body, tabCheck.schedule, {
             childList: true,
             subtree: true,
         });
+        this.watcher = () => {
+            unwatch();
+            tabCheck.cancel();
+        };
         this._tryInjectTabButton();
     }
 

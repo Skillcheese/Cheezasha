@@ -9,7 +9,7 @@ import dataManager from '../../core/data-manager.js';
 import { coinifyHistoryTracker } from './coinify-history-tracker.js';
 import { formatKMB, formatDateTime } from '../../utils/formatters.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
+import { createTimerRegistry, createCoalescedCallback } from '../../utils/timer-registry.js';
 
 const CATALYST_OF_COINIFICATION_HRID = '/items/catalyst_of_coinification';
 const PRIME_CATALYST_HRID = '/items/prime_catalyst';
@@ -142,17 +142,21 @@ class CoinifyHistoryViewer {
 
         // Watch for DOM changes that recreate the tablist
         if (!this.tabWatcher) {
-            this.tabWatcher = createMutationWatcher(
-                document.body,
-                () => {
-                    // If our tab was removed from DOM, clear reference
-                    if (this.alchemyTab && !document.body.contains(this.alchemyTab)) {
-                        this.alchemyTab = null;
-                    }
-                    ensureTabExists();
-                },
-                { childList: true, subtree: true }
-            );
+            const tabCheck = createCoalescedCallback(() => {
+                // If our tab was removed from DOM, clear reference
+                if (this.alchemyTab && !document.body.contains(this.alchemyTab)) {
+                    this.alchemyTab = null;
+                }
+                ensureTabExists();
+            });
+            const unwatch = createMutationWatcher(document.body, tabCheck.schedule, {
+                childList: true,
+                subtree: true,
+            });
+            this.tabWatcher = () => {
+                unwatch();
+                tabCheck.cancel();
+            };
         }
 
         ensureTabExists();

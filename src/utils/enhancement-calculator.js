@@ -89,6 +89,23 @@ export function calculatePerActionTime(enhancingLevel, itemLevel, speedBonus = 0
     return Math.max(MIN_ACTION_TIME_SECONDS, baseActionTime / speedMultiplier);
 }
 
+// Recent results, least recently used first. The calculation is pure but costs a matrix inversion.
+const RESULT_CACHE_SIZE = 200;
+const resultCache = new Map();
+
+/**
+ * Copy a result so that callers can't change the cached one.
+ * @param {Object} result
+ * @returns {Object}
+ */
+function copyResult(result) {
+    return {
+        ...result,
+        successRates: result.successRates.map((rate) => ({ ...rate })),
+        visitCounts: [...result.visitCounts],
+    };
+}
+
 /**
  * Calculate enhancement statistics using Markov Chain matrix inversion
  * @param {Object} params - Enhancement parameters
@@ -124,6 +141,26 @@ export function calculateEnhancement(params) {
     }
     if (protectFrom < 0 || protectFrom > targetLevel) {
         throw new Error('Protection level must be between 0 and target level');
+    }
+
+    const cacheKey = [
+        enhancingLevel,
+        toolBonus,
+        speedBonus,
+        itemLevel,
+        targetLevel,
+        startLevel,
+        protectFrom,
+        blessedTea,
+        guzzlingBonus,
+    ]
+        .map((value) => `${typeof value}:${value}`)
+        .join('|');
+    const cached = resultCache.get(cacheKey);
+    if (cached) {
+        resultCache.delete(cacheKey);
+        resultCache.set(cacheKey, cached);
+        return copyResult(cached);
     }
 
     // Calculate success rate multiplier
@@ -204,7 +241,7 @@ export function calculateEnhancement(params) {
     const perActionTime = Math.max(MIN_ACTION_TIME_SECONDS, baseActionTime / speedMultiplier);
     const totalTime = perActionTime * attempts;
 
-    return {
+    const result = {
         attempts: attempts, // Keep exact decimal value for calculations
         attemptsRounded: Math.round(attempts), // Rounded for display
         protectionCount: protects, // Keep decimal precision
@@ -224,4 +261,10 @@ export function calculateEnhancement(params) {
         // Expected number of times each state is visited (from fundamental matrix M)
         visitCounts: Array.from({ length: targetLevel }, (_, i) => M.get([startLevel, i])),
     };
+
+    resultCache.set(cacheKey, result);
+    if (resultCache.size > RESULT_CACHE_SIZE) {
+        resultCache.delete(resultCache.keys().next().value);
+    }
+    return copyResult(result);
 }

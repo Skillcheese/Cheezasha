@@ -8,8 +8,8 @@ import dungeonTrackerStorage from './dungeon-tracker-storage.js';
 import dungeonTracker from './dungeon-tracker.js';
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
+import domObserver from '../../core/dom-observer.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 
 class DungeonTrackerChatAnnotations {
     constructor() {
@@ -19,6 +19,8 @@ class DungeonTrackerChatAnnotations {
         this.cumulativeStatsByDungeon = {}; // Persistent cumulative stats for color thresholds and averages
         this.storedRunNumbers = {}; // timestamp (ms) → run number, per statsKey, from storage
         this.processedMessages = new Map(); // Track processed messages to prevent duplicate counting
+        this.irrelevantMessages = new WeakMap(); // Non-dungeon messages → { textNode, text }, skipped when rescanning
+        this.characterSwitchingHandler = null;
         this.initComplete = false; // Flag to ensure storage loads before annotation
         this.timerRegistry = createTimerRegistry();
         this.tabClickHandlers = new Map(); // Store tab click handlers for cleanup
@@ -35,9 +37,10 @@ class DungeonTrackerChatAnnotations {
         // Wait for chat to be available
         this.waitForChat();
 
-        dataManager.on('character_switching', () => {
-            this.cleanup();
-        });
+        if (!this.characterSwitchingHandler) {
+            this.characterSwitchingHandler = () => this.cleanup();
+            dataManager.on('character_switching', this.characterSwitchingHandler);
+        }
     }
 
     /**
@@ -175,44 +178,17 @@ class DungeonTrackerChatAnnotations {
             this.observer();
         }
 
-        // Create mutation observer to watch for new messages
-        this.observer = createMutationWatcher(
-            document.body,
-            (mutations) => {
-                let hasNewMessage = false;
-                for (const mutation of mutations) {
-                    for (const node of mutation.addedNodes) {
-                        if (!(node instanceof HTMLElement)) continue;
-
-                        const msg = node.matches?.('[class^="ChatMessage_chatMessage"]')
-                            ? node
-                            : node.querySelector?.('[class^="ChatMessage_chatMessage"]');
-
-                        if (msg) {
-                            hasNewMessage = true;
-                            break;
-                        }
-                    }
-                    if (hasNewMessage) break;
-                }
-
-                if (!hasNewMessage) return;
-
-                // Debounce: clear any pending call and schedule a single new one
-                if (this._pendingAnnotateTimeout) {
-                    clearTimeout(this._pendingAnnotateTimeout);
-                }
-                this._pendingAnnotateTimeout = setTimeout(() => {
-                    this._pendingAnnotateTimeout = null;
-                    this.annotateAllMessages();
-                }, 100);
-                this.timerRegistry.registerTimeout(this._pendingAnnotateTimeout);
-            },
-            {
-                childList: true,
-                subtree: true,
+        // Watch for new messages
+        this.observer = domObserver.onClass('DungeonTrackerChatAnnotations', 'ChatMessage_chatMessage', () => {
+            // Debounce: clear any pending call and schedule a single new one
+            if (this._pendingAnnotateTimeout) {
+                clearTimeout(this._pendingAnnotateTimeout);
             }
-        );
+            this._pendingAnnotateTimeout = setTimeout(() => {
+                this._pendingAnnotateTimeout = null;
+                this.annotateAllMessages();
+            }, 100);
+        });
     }
 
     /**
@@ -597,6 +573,7 @@ class DungeonTrackerChatAnnotations {
 
         for (const node of nodes) {
             if (node.dataset.processed === '1') continue;
+            if (this.isKnownIrrelevant(node)) continue;
 
             const text = node.textContent.trim();
 
@@ -663,9 +640,27 @@ class DungeonTrackerChatAnnotations {
                 });
                 // Do NOT mark cancel as processed — must persist as session context.
             }
+            // Ordinary chat: no need to read it again on later passes
+            else {
+                const textNode = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).lastChild();
+                if (textNode) {
+                    this.irrelevantMessages.set(node, { textNode, text: textNode.data });
+                }
+            }
         }
 
         return events;
+    }
+
+    /**
+     * Check if a message was already read and is not a dungeon event.
+     * Reads it again if its text was replaced since.
+     * @param {HTMLElement} msg - Message element
+     * @returns {boolean} True if the message can be skipped
+     */
+    isKnownIrrelevant(msg) {
+        const known = this.irrelevantMessages.get(msg);
+        return !!known && known.textNode.data === known.text && msg.contains(known.textNode);
     }
 
     /**

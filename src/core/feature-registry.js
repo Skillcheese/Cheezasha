@@ -19,19 +19,55 @@ const featureRegistry = [];
  */
 const featureInstances = new Map();
 
+// Longest time features may initialize back to back before the page gets a turn
+const INIT_SLICE_MS = 10;
+
+// Incremented by every cleanup, so that an initialization it interrupted can tell and stop
+let cleanupCount = 0;
+
+/**
+ * Let the browser handle input and rendering before continuing.
+ * Uses a message instead of setTimeout, which hidden tabs throttle to once per second.
+ * @returns {Promise<void>}
+ */
+function yieldToPage() {
+    return new Promise((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => {
+            port1.close();
+            resolve();
+        };
+        port2.postMessage(null);
+    });
+}
+
 /**
  * Initialize all enabled features
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>} False if a character switch interrupted the initialization
  */
 async function initializeFeatures() {
     // Block feature initialization during character switch
     if (dataManager.getIsCharacterSwitching()) {
-        return;
+        return true;
     }
 
     const errors = [];
+    const startedAt = cleanupCount;
+    let sliceStart = performance.now();
+    let isInterrupted = false;
 
     for (const feature of featureRegistry) {
+        if (performance.now() - sliceStart > INIT_SLICE_MS) {
+            await yieldToPage();
+            sliceStart = performance.now();
+        }
+
+        // The character was switched meanwhile: the switch handler initializes all features again
+        if (cleanupCount !== startedAt) {
+            isInterrupted = true;
+            break;
+        }
+
         try {
             const isEnabled = feature.customCheck ? feature.customCheck() : config.isFeatureEnabled(feature.key);
 
@@ -65,6 +101,8 @@ async function initializeFeatures() {
     if (errors.length > 0) {
         console.error(`[Cheezasha] ${errors.length} feature(s) failed to initialize`, errors);
     }
+
+    return !isInterrupted;
 }
 
 /**
@@ -73,6 +111,7 @@ async function initializeFeatures() {
  * @returns {Promise<void>}
  */
 async function cleanupFeatures() {
+    cleanupCount++;
     const cleanupPromises = [];
 
     for (const feature of featureRegistry) {
@@ -206,41 +245,55 @@ function setupCharacterSwitchHandler() {
 
     // Handle character_switched event (re-initialization phase)
     dataManager.on('character_switched', async (_data) => {
-        // Prevent multiple overlapping reinits
+        // Prevent multiple overlapping reinits. If the cleanup of this switch interrupted the
+        // running one, that one starts over by itself.
         if (reinitScheduled) {
             return;
         }
 
         reinitScheduled = true;
 
-        // Force cleanup of dungeon tracker UI (safety measure)
-        const dungeonTrackerFeature = getFeature('dungeonTrackerUI');
-        if (dungeonTrackerFeature && typeof dungeonTrackerFeature.cleanup === 'function') {
-            dungeonTrackerFeature.cleanup();
-        }
+        let isComplete;
+        do {
+            isComplete = await reinitializeFeatures(cleanupPromise);
+        } while (!isComplete);
 
-        try {
-            // Wait for cleanup to complete (with safety timeout)
-            if (cleanupPromise) {
-                await Promise.race([cleanupPromise, new Promise((resolve) => setTimeout(resolve, 500))]);
-            }
-
-            // CRITICAL: Load settings BEFORE any feature initialization
-            // This ensures all features see the new character's settings
-            await config.loadSettings();
-            config.applyColorSettings();
-
-            // Small delay to ensure game state is stable
-            await new Promise((resolve) => setTimeout(resolve, 50));
-
-            // Now re-initialize all features with fresh settings
-            await initializeFeatures();
-        } catch (error) {
-            console.error('[FeatureRegistry] Error during feature reinitialization:', error);
-        } finally {
-            reinitScheduled = false;
-        }
+        reinitScheduled = false;
     });
+}
+
+/**
+ * Initialize all features for the character that was just switched to
+ * @param {Promise<void>|null} cleanupPromise - Resolves when the cleanup of this switch is complete
+ * @returns {Promise<boolean>} False if another character switch interrupted it
+ */
+async function reinitializeFeatures(cleanupPromise) {
+    // Force cleanup of dungeon tracker UI (safety measure)
+    const dungeonTrackerFeature = getFeature('dungeonTrackerUI');
+    if (dungeonTrackerFeature && typeof dungeonTrackerFeature.cleanup === 'function') {
+        dungeonTrackerFeature.cleanup();
+    }
+
+    try {
+        // Wait for cleanup to complete (with safety timeout)
+        if (cleanupPromise) {
+            await Promise.race([cleanupPromise, new Promise((resolve) => setTimeout(resolve, 500))]);
+        }
+
+        // CRITICAL: Load settings BEFORE any feature initialization
+        // This ensures all features see the new character's settings
+        await config.loadSettings();
+        config.applyColorSettings();
+
+        // Small delay to ensure game state is stable
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        // Now re-initialize all features with fresh settings
+        return await initializeFeatures();
+    } catch (error) {
+        console.error('[FeatureRegistry] Error during feature reinitialization:', error);
+        return true;
+    }
 }
 
 /**

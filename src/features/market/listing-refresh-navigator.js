@@ -9,7 +9,7 @@
 
 import config from '../../core/config.js';
 import { navigateToMarketplace } from '../../utils/marketplace-tabs.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
+import { watchBodyCoalesced } from './coalesced-runner.js';
 
 const LISTING_COUNT_SEL = '[class*="MarketplacePanel_listingCount"]';
 const TABLE_SEL = '[class*="MarketplacePanel_myListingsTable"]';
@@ -68,10 +68,7 @@ class ListingRefreshNavigator {
         };
 
         if (!this.watcher) {
-            this.watcher = createMutationWatcher(document.body, ensureButton, {
-                childList: true,
-                subtree: true,
-            });
+            this.watcher = watchBodyCoalesced(ensureButton);
         }
 
         ensureButton();

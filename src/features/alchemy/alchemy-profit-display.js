@@ -10,7 +10,6 @@ import alchemyProfit from './alchemy-profit.js';
 import alchemyProfitCalculator from '../market/alchemy-profit-calculator.js';
 import { formatWithSeparator, formatPercentage, formatLargeNumber, timeReadable } from '../../utils/formatters.js';
 import { createCollapsibleSection } from '../../utils/ui-components.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { calculateExperienceMultiplier } from '../../utils/experience-parser.js';
 import { calculateActionsPerHour } from '../../utils/profit-helpers.js';
 import { calculateMultiLevelProgress } from '../../utils/experience-calculator.js';
@@ -25,7 +24,7 @@ class AlchemyProfitDisplay {
         this.updateTimeout = null;
         this.lastFingerprint = null;
         this.isInitialized = false;
-        this.timerRegistry = createTimerRegistry();
+        this.sections = new Map(); // Section name → { deps, element } of what is currently displayed
         this.equipmentChangeHandler = null;
         this.sectionExpanded = new Map(); // Persistent expand/collapse state across rebuilds
         this.cachedInputField = null; // Cache input field since it gets removed when action starts
@@ -259,7 +258,6 @@ class AlchemyProfitDisplay {
         this.updateTimeout = setTimeout(() => {
             this.updateDisplay(infoContainer);
         }, 100);
-        this.timerRegistry.registerTimeout(this.updateTimeout);
     }
 
     /**
@@ -358,8 +356,7 @@ class AlchemyProfitDisplay {
             // Get item HRID from requirements
             const itemHrid = requirements && requirements.length > 0 ? requirements[0].itemHrid : null;
 
-            // Always recreate display (complex collapsible structure makes refresh difficult)
-            this.createDisplay(infoContainer, profitData, actionType, itemHrid);
+            this.updateSections(infoContainer, profitData, actionType, itemHrid);
         } catch (error) {
             console.error('[AlchemyProfitDisplay] Failed to update display:', error);
             this.removeDisplay();
@@ -398,18 +395,17 @@ class AlchemyProfitDisplay {
     }
 
     /**
-     * Create profit display element with detailed breakdown
+     * Create or refresh the display sections. Each section is only rebuilt when something it shows
+     * has changed (inventory updates usually change nothing but the skill's experience).
      * @param {HTMLElement} container - Container to append to
      * @param {Object} profitData - Profit calculation results from calculateProfit()
      * @param {string} actionType - Alchemy action type ('coinify', 'decompose', or 'transmute')
      * @param {string} itemHrid - Item HRID being processed
      */
-    createDisplay(container, profitData, actionType, itemHrid) {
-        // Remove any existing display
-        this.removeDisplay();
-
+    updateSections(container, profitData, actionType, itemHrid) {
         // Check global hide setting
         if (!config.getSetting('actionPanel_showProfitDetail')) {
+            this.removeDisplay();
             return;
         }
 
@@ -422,9 +418,117 @@ class AlchemyProfitDisplay {
             !profitData.consumableCosts
         ) {
             console.error('[AlchemyProfitDisplay] Missing required profit data fields:', profitData);
+            this.removeDisplay();
             return;
         }
 
+        if (this.displayElement?.parentNode !== container) {
+            this.removeDisplay();
+        }
+
+        // Everything the sections share: the profit data and the settings that affect how it is shown
+        const sharedKey = JSON.stringify([
+            profitData,
+            config.getPricingModeLabel(profitData.pricingMode || 'hybrid'),
+            config.getSetting('color_loss'),
+            config.COLOR_TEXT_PRIMARY,
+            config.COLOR_TEXT_SECONDARY,
+            config.COLOR_BORDER,
+            config.COLOR_INFO,
+            formatLargeNumber(1234567),
+            formatWithSeparator(1234567),
+        ]);
+
+        const profitSection = this.syncSection(container, null, 'mwi-alchemy-profit', [sharedKey], () =>
+            this.createProfitSection(profitData)
+        );
+        this.displayElement = profitSection;
+
+        // Find the Repeat input field for dynamic updates
+        const alchemyComponent = document.querySelector('[class*="SkillActionDetail_alchemyComponent"]');
+        const inputContainer = alchemyComponent?.querySelector('[class*="maxActionCountInput"]');
+        const inputField = inputContainer?.querySelector('input');
+
+        // Cache the input field if available (it gets removed when action starts)
+        if (inputField) {
+            this.cachedInputField = inputField;
+        }
+
+        // Use cached input field if current one is not available
+        const effectiveInputField = inputField || this.cachedInputField;
+
+        // Action Speed & Time section (after profitability)
+        const speedTimeSection = this.syncSection(
+            container,
+            profitSection,
+            'mwi-alchemy-speed-time',
+            [sharedKey, effectiveInputField, effectiveInputField?.value],
+            () =>
+                effectiveInputField && profitData.actionTime && profitData.efficiencyBreakdown
+                    ? this.createActionSpeedTimeSection(profitData, effectiveInputField)
+                    : null
+        );
+
+        // Level Progress section (after action speed)
+        const alchemySkill = dataManager.getSkills()?.find((s) => s.skillHrid === '/skills/alchemy');
+        this.syncSection(
+            container,
+            speedTimeSection || profitSection,
+            'mwi-alchemy-level-progress',
+            [
+                sharedKey,
+                actionType,
+                itemHrid,
+                alchemySkill?.level,
+                alchemySkill?.experience,
+                JSON.stringify(calculateExperienceMultiplier('/skills/alchemy', '/action_types/alchemy')),
+            ],
+            () => (actionType && itemHrid ? this.createLevelProgressSection(actionType, itemHrid, profitData) : null)
+        );
+    }
+
+    /**
+     * Rebuild one display section if its dependencies changed.
+     * @param {HTMLElement} container - Container of all sections
+     * @param {HTMLElement|null} previous - Section to insert after, null for the first section
+     * @param {string} id - ID and class name of the section
+     * @param {Array} deps - Values the section is built from, compared with ===
+     * @param {Function} build - Creates the section element, or returns null if there is none
+     * @returns {HTMLElement|null} The current section element
+     */
+    syncSection(container, previous, id, deps, build) {
+        const current = this.sections.get(id);
+        const isAttached = !current?.element || current.element.parentNode === container;
+        if (current && isAttached && deps.every((dep, i) => dep === current.deps[i])) {
+            return current.element;
+        }
+
+        const element = build();
+        if (element) {
+            element.id = id;
+            element.classList.add(id);
+            element.setAttribute('data-mwi-profit-display', 'true');
+        }
+
+        current?.element?.remove();
+        if (element && previous) {
+            previous.after(element);
+        } else if (element) {
+            // The other sections follow the first one, also when only that one is rebuilt
+            const next = [...this.sections.values()].find((s) => s !== current && s.element?.parentNode === container);
+            container.insertBefore(element, next?.element ?? null);
+        }
+
+        this.sections.set(id, { deps, element });
+        return element;
+    }
+
+    /**
+     * Create the Profitability section with detailed breakdown
+     * @param {Object} profitData - Profit calculation results from calculateProfit()
+     * @returns {HTMLElement} Profitability section element
+     */
+    createProfitSection(profitData) {
         // Extract summary values
         const profit = Math.round(profitData.profitPerHour);
         const profitPerDay = Math.round(profitData.profitPerDay);
@@ -918,50 +1022,7 @@ class AlchemyProfitDisplay {
         topLevelContent.appendChild(detailedBreakdownSection);
 
         // Create main profit section
-        const profitSection = this.createTrackedCollapsible('💰', 'Profitability', summary, topLevelContent, false, 0);
-        profitSection.id = 'mwi-alchemy-profit';
-        profitSection.classList.add('mwi-alchemy-profit');
-        profitSection.setAttribute('data-mwi-profit-display', 'true');
-
-        // Append to container
-        container.appendChild(profitSection);
-
-        // Find the Repeat input field for dynamic updates
-        const alchemyComponent = document.querySelector('[class*="SkillActionDetail_alchemyComponent"]');
-        const inputContainer = alchemyComponent?.querySelector('[class*="maxActionCountInput"]');
-        const inputField = inputContainer?.querySelector('input');
-
-        // Cache the input field if available (it gets removed when action starts)
-        if (inputField) {
-            this.cachedInputField = inputField;
-        }
-
-        // Use cached input field if current one is not available
-        const effectiveInputField = inputField || this.cachedInputField;
-
-        // Create Action Speed & Time section (after profitability)
-        if (effectiveInputField && profitData.actionTime && profitData.efficiencyBreakdown) {
-            const speedTimeSection = this.createActionSpeedTimeSection(profitData, effectiveInputField);
-            if (speedTimeSection) {
-                speedTimeSection.id = 'mwi-alchemy-speed-time';
-                speedTimeSection.classList.add('mwi-alchemy-speed-time');
-                speedTimeSection.setAttribute('data-mwi-profit-display', 'true');
-                container.appendChild(speedTimeSection);
-            }
-        }
-
-        // Create Level Progress section (after action speed)
-        if (actionType && itemHrid) {
-            const levelProgressSection = this.createLevelProgressSection(actionType, itemHrid, profitData);
-            if (levelProgressSection) {
-                levelProgressSection.id = 'mwi-alchemy-level-progress';
-                levelProgressSection.classList.add('mwi-alchemy-level-progress');
-                levelProgressSection.setAttribute('data-mwi-profit-display', 'true');
-                container.appendChild(levelProgressSection);
-            }
-        }
-
-        this.displayElement = profitSection;
+        return this.createTrackedCollapsible('💰', 'Profitability', summary, topLevelContent, false, 0);
     }
 
     /**
@@ -1392,6 +1453,7 @@ class AlchemyProfitDisplay {
             this.displayElement.remove();
         }
         this.displayElement = null;
+        this.sections.clear();
 
         // Remove Action Speed & Time section
         const speedTimeSection = document.getElementById('mwi-alchemy-speed-time');
@@ -1446,8 +1508,6 @@ class AlchemyProfitDisplay {
             this.tabObserver.disconnect();
             this.tabObserver = null;
         }
-
-        this.timerRegistry.clearAll();
 
         if (this.unregisterObserver) {
             this.unregisterObserver();

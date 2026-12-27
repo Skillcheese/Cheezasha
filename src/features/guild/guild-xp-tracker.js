@@ -52,15 +52,16 @@ const LEVEL_EXPERIENCE_TABLE = [
  * Append an XP data point to a history array, compacting as needed.
  * @param {Array} arr - Existing history array (mutated in place)
  * @param {{t: number, xp: number}} d - New data point
+ * @returns {boolean} Whether the history changed and needs saving
  */
 function pushXP(arr, d) {
     if (arr.length === 0 || d.xp >= arr[arr.length - 1].xp) {
         arr.push(d);
     } else {
-        return; // XP should never decrease
+        return false; // XP should never decrease
     }
 
-    if (arr.length <= 2) return;
+    if (arr.length <= 2) return true;
 
     // Rule 1: within the last 10 minutes, keep only first + last
     let recentLength = 0;
@@ -100,6 +101,8 @@ function pushXP(arr, d) {
     if (oldLength > 0) {
         arr.splice(0, oldLength);
     }
+
+    return true;
 }
 
 /**
@@ -316,19 +319,24 @@ class GuildXPTracker {
         if (!this.guildXPHistory[guildName]) {
             this.guildXPHistory[guildName] = [];
         }
-        pushXP(this.guildXPHistory[guildName], { t, xp: guildXP });
+        const guildChanged = pushXP(this.guildXPHistory[guildName], { t, xp: guildXP });
 
         // Record member XP snapshots
+        let membersChanged = false;
         for (const [charId, guildChar] of Object.entries(guildCharacterMap)) {
             if (!this.memberXPHistory[charId]) {
                 this.memberXPHistory[charId] = [];
             }
-            pushXP(this.memberXPHistory[charId], { t, xp: guildChar.guildExperience });
+            if (pushXP(this.memberXPHistory[charId], { t, xp: guildChar.guildExperience })) {
+                membersChanged = true;
+            }
         }
 
         // Persist
-        await storage.set(`guildXP_${guildName}`, this.guildXPHistory, STORE_NAME, true);
-        if (this.ownGuildID) {
+        if (guildChanged) {
+            await storage.set(`guildXP_${guildName}`, this.guildXPHistory, STORE_NAME, true);
+        }
+        if (this.ownGuildID && membersChanged) {
             await storage.set(`memberXP_${this.ownGuildID}`, this.memberXPHistory, STORE_NAME, true);
         }
     }
@@ -352,8 +360,9 @@ class GuildXPTracker {
         }
 
         const t = Date.now();
-        pushXP(this.guildXPHistory[name], { t, xp: guild.experience });
-        storage.set(`guildXP_${name}`, this.guildXPHistory, STORE_NAME);
+        if (pushXP(this.guildXPHistory[name], { t, xp: guild.experience })) {
+            storage.setThrottled(`guildXP_${name}`, this.guildXPHistory, STORE_NAME);
+        }
     }
 
     /**
@@ -397,16 +406,19 @@ class GuildXPTracker {
         }
 
         const t = Date.now();
+        let changed = false;
 
         for (const [charId, guildChar] of Object.entries(guildCharacterMap)) {
             if (!this.memberXPHistory[charId]) {
                 this.memberXPHistory[charId] = [];
             }
-            pushXP(this.memberXPHistory[charId], { t, xp: guildChar.guildExperience });
+            if (pushXP(this.memberXPHistory[charId], { t, xp: guildChar.guildExperience })) {
+                changed = true;
+            }
         }
 
-        if (this.ownGuildID) {
-            storage.set(`memberXP_${this.ownGuildID}`, this.memberXPHistory, STORE_NAME);
+        if (this.ownGuildID && changed) {
+            storage.setThrottled(`memberXP_${this.ownGuildID}`, this.memberXPHistory, STORE_NAME);
         }
     }
 
@@ -434,6 +446,7 @@ class GuildXPTracker {
         if (!rows || rows.length === 0) return;
 
         const t = Date.now();
+        let changed = false;
 
         for (const row of rows) {
             const name = row.name;
@@ -443,11 +456,13 @@ class GuildXPTracker {
             if (!this.guildXPHistory[name]) {
                 this.guildXPHistory[name] = [];
             }
-            pushXP(this.guildXPHistory[name], { t, xp });
+            if (pushXP(this.guildXPHistory[name], { t, xp })) {
+                changed = true;
+            }
         }
 
-        if (this.ownGuildName) {
-            storage.set(`guildXP_${this.ownGuildName}`, this.guildXPHistory, STORE_NAME);
+        if (this.ownGuildName && changed) {
+            storage.setThrottled(`guildXP_${this.ownGuildName}`, this.guildXPHistory, STORE_NAME);
         }
     }
 

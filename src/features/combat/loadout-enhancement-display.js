@@ -9,6 +9,7 @@
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
+import { coalesce } from './coalesce.js';
 
 const OVERLAY_CLASS = 'script_loadoutEnhLevel';
 
@@ -113,6 +114,9 @@ function removeOverlays() {
     }
 }
 
+// The observer calls back once per item icon, e.g. 300 times on opening the inventory
+const scheduleAnnotate = coalesce(annotateLoadout);
+
 let unregisterHandler = null;
 
 function initialize() {
@@ -125,9 +129,7 @@ function initialize() {
     unregisterHandler = domObserver.onClass(
         'LoadoutEnhancementDisplay',
         ['LoadoutsPanel_equipment', 'Item_itemContainer'],
-        () => {
-            annotateLoadout();
-        },
+        scheduleAnnotate,
         { debounce: true, debounceDelay: 200 }
     );
 
@@ -148,6 +150,7 @@ function cleanup() {
         unregisterHandler();
         unregisterHandler = null;
     }
+    scheduleAnnotate.cancel();
     removeOverlays();
 }
 

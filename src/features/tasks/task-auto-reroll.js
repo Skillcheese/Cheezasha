@@ -12,6 +12,8 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import storage from '../../core/storage.js';
 import webSocketHook from '../../core/websocket.js';
+import { createCoalescedCallback } from '../../utils/timer-registry.js';
+import { getQuestsForCards } from './task-quest-fiber.js';
 
 const STORAGE_KEY_PREFIX = 'taskAutoRerollHrids';
 
@@ -36,11 +38,24 @@ class TaskAutoReroll {
         const saved = await storage.getJSON(getStorageKey(), 'settings', []);
         this.autoRerollHrids = new Set(saved);
 
+        // Cards that appear together are processed in one pass
+        const pendingCards = new Set();
+        const processPending = createCoalescedCallback(
+            () => {
+                const cards = [...pendingCards];
+                pendingCards.clear();
+                this._processCards(cards);
+            },
+            { delay: 150, maxWait: Infinity }
+        );
+        this.unregisterHandlers.push(processPending.cancel);
+
         const unregister = domObserver.onClass(
             'TaskAutoReroll',
             'RandomTask_randomTask',
             (taskNode) => {
-                setTimeout(() => this._processTaskCard(taskNode), 150);
+                pendingCards.add(taskNode);
+                processPending.schedule();
             },
             { debounce: true }
         );
@@ -64,9 +79,20 @@ class TaskAutoReroll {
     }
 
     _processAllCards() {
-        const cards = document.querySelectorAll('[class*="RandomTask_randomTask"]');
+        this._processCards([...document.querySelectorAll('[class*="RandomTask_randomTask"]')]);
+    }
+
+    /**
+     * Process several task cards, looking up all their quests at once.
+     * @param {HTMLElement[]} cards
+     * @private
+     */
+    _processCards(cards) {
+        if (cards.length === 0) return;
+
+        const quests = getQuestsForCards(cards);
         for (const card of cards) {
-            this._processTaskCard(card);
+            this._processTaskCard(card, quests.get(card));
         }
     }
 
@@ -90,8 +116,7 @@ class TaskAutoReroll {
         parent.appendChild(btn);
     }
 
-    _processTaskCard(taskCard) {
-        const quest = this._getQuestFromCard(taskCard);
+    _processTaskCard(taskCard, quest) {
         const hrid = quest?.actionHrid || quest?.monsterHrid || '';
         const shouldReroll = hrid && this.autoRerollHrids.has(hrid);
 
@@ -143,47 +168,6 @@ class TaskAutoReroll {
     _clearBadge(taskCard) {
         const badge = taskCard.querySelector('.mwi-autoreroll-badge');
         if (badge) badge.remove();
-    }
-
-    _getQuestFromCard(taskCard) {
-        const rootEl = document.getElementById('root');
-        const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-        if (!rootFiber) return null;
-
-        function walk(fiber, target) {
-            if (!fiber) return null;
-            if (fiber.stateNode === target) return fiber;
-            return walk(fiber.child, target) || walk(fiber.sibling, target);
-        }
-
-        function findQuestInFiber(startFiber) {
-            let f = startFiber?.return;
-            while (f) {
-                if (f.memoizedProps?.characterQuest) {
-                    return f.memoizedProps.characterQuest;
-                }
-                f = f.return;
-            }
-            return null;
-        }
-
-        const anchors = [
-            taskCard.querySelector('button.Button_success__6d6kU'),
-            taskCard.querySelector('button'),
-            taskCard.querySelector('[class*="RandomTask_name"]'),
-            taskCard,
-        ];
-
-        for (const anchor of anchors) {
-            if (!anchor) continue;
-            const fiber = walk(rootFiber, anchor);
-            if (fiber) {
-                const quest = findQuestInFiber(fiber);
-                if (quest) return quest;
-            }
-        }
-
-        return null;
     }
 
     async toggleHrid(hrid) {

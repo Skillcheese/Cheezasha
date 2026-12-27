@@ -19,11 +19,18 @@ const TRIAL_TEXT_RE = /^(\d+)%\s*-\s*(?:(\d+)m\s*)?(\d+(?:\.\d+)?)s/;
 // scoping into its container rather than matching the class name alone.
 const HEADER_TEXT_SELECTOR = "[class*='Header_progressBarContainer'] [class*='ProgressBar_text']";
 
+const TICK_MS = 200;
+// How often to look for the action bar while there is none on screen
+const SEARCH_MS = 1000;
+
 class LabyrinthTrialTimer {
     constructor() {
         this.initialized = false;
         this.timerId = null;
         this.settingChangeHandler = null;
+        this.textEl = null; // Action bar text, cached while it stays in the document
+        this.marker = null; // Marker currently on the bar, if any
+        this.lastSearch = 0;
     }
 
     initialize() {
@@ -61,8 +68,26 @@ class LabyrinthTrialTimer {
         return null;
     }
 
+    /**
+     * Get the action bar text element, searching the document only when it was replaced
+     * @private
+     */
+    _getTextEl() {
+        if (this.textEl?.isConnected) return this.textEl;
+
+        const wasOnScreen = this.textEl !== null;
+        const now = Date.now();
+        if (!wasOnScreen && now - this.lastSearch < SEARCH_MS) return null;
+
+        this.lastSearch = now;
+        this.textEl = document.querySelector(HEADER_TEXT_SELECTOR);
+        return this.textEl;
+    }
+
     /** @private */
     _removeMarker() {
+        if (!this.marker) return;
+        this.marker = null;
         document.querySelectorAll(`.${MARKER_CLASS}`).forEach((el) => el.remove());
     }
 
@@ -82,9 +107,10 @@ class LabyrinthTrialTimer {
 
     /** @private */
     _tick() {
-        this.timerId = setTimeout(() => this._tick(), 200);
+        this.timerId = setTimeout(() => this._tick(), TICK_MS);
+        if (document.hidden) return;
 
-        const textEl = document.querySelector(HEADER_TEXT_SELECTOR);
+        const textEl = this._getTextEl();
         const span = textEl?.querySelector('span');
         const match = span ? TRIAL_TEXT_RE.exec(span.textContent) : null;
         if (!match) {
@@ -123,6 +149,7 @@ class LabyrinthTrialTimer {
                 container.style.position = 'relative';
             }
             container.appendChild(marker);
+            this.marker = marker;
         }
         marker.style.left = `${(fraction * 100).toFixed(2)}%`;
     }
@@ -130,6 +157,7 @@ class LabyrinthTrialTimer {
     disable() {
         this._stopLoop();
         this._removeMarker();
+        this.textEl = null;
         this.initialized = false;
     }
 }

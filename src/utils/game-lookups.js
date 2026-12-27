@@ -24,6 +24,50 @@ function getRefinedNameVariants(name) {
     return variants;
 }
 
+// Detail map (static game data) → Map of display name → HRID. Keyed on the map's identity, so new
+// game data gets a new index.
+const nameIndexes = new WeakMap();
+
+/**
+ * Get the display name → HRID index of a detail map. The first entry wins for duplicate names.
+ * @param {Object} detailMap - actionDetailMap or itemDetailMap
+ * @returns {Map<string, string>}
+ */
+function getNameIndex(detailMap) {
+    let index = nameIndexes.get(detailMap);
+    if (!index) {
+        index = new Map();
+        for (const [hrid, detail] of Object.entries(detailMap)) {
+            if (!index.has(detail.name)) {
+                index.set(detail.name, hrid);
+            }
+        }
+        nameIndexes.set(detailMap, index);
+    }
+    return index;
+}
+
+/**
+ * Find an HRID from a display name: exact match first, then ★ ↔ (R) variants for refined items.
+ * @param {Object} detailMap - actionDetailMap or itemDetailMap
+ * @param {string} name - Display name
+ * @returns {string|null}
+ */
+function findHridByName(detailMap, name) {
+    const index = getNameIndex(detailMap);
+    if (index.has(name)) {
+        return index.get(name);
+    }
+
+    for (const variant of getRefinedNameVariants(name)) {
+        if (index.has(variant)) {
+            return index.get(variant);
+        }
+    }
+
+    return null;
+}
+
 /**
  * Find an action HRID from its display name.
  * Tries exact match first, then ★ ↔ (R) variants for refined items.
@@ -36,23 +80,7 @@ export function getActionHridFromName(actionName) {
         return null;
     }
 
-    // Try exact match first
-    for (const [hrid, detail] of Object.entries(gameData.actionDetailMap)) {
-        if (detail.name === actionName) {
-            return hrid;
-        }
-    }
-
-    // Try ★ ↔ (R) variants for refined items
-    for (const variant of getRefinedNameVariants(actionName)) {
-        for (const [hrid, detail] of Object.entries(gameData.actionDetailMap)) {
-            if (detail.name === variant) {
-                return hrid;
-            }
-        }
-    }
-
-    return null;
+    return findHridByName(gameData.actionDetailMap, actionName);
 }
 
 /**
@@ -67,23 +95,36 @@ export function getItemHridFromName(itemName) {
         return null;
     }
 
-    // Try exact match first
-    for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-        if (detail.name === itemName) {
-            return hrid;
+    return findHridByName(gameData.itemDetailMap, itemName);
+}
+
+/**
+ * Find the React fibers of DOM elements with a single walk from the React root.
+ * (The game's elements no longer carry `__reactFiber$` keys, so the tree has to be searched.)
+ * Iterative, child before sibling: long sibling lists would otherwise nest just as deep.
+ * @param {Iterable<Element>} elements - Elements to look up
+ * @returns {Map<Element, Object>} Element → fiber, without the elements that were not found
+ */
+export function findFibersForElements(elements) {
+    const targets = new Set(elements);
+    const found = new Map();
+
+    const rootEl = document.getElementById('root');
+    const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
+    if (!rootFiber || targets.size === 0) return found;
+
+    const stack = [rootFiber];
+    while (stack.length > 0) {
+        const fiber = stack.pop();
+        if (targets.has(fiber.stateNode) && !found.has(fiber.stateNode)) {
+            found.set(fiber.stateNode, fiber);
+            if (found.size === targets.size) break;
         }
+        if (fiber.sibling) stack.push(fiber.sibling);
+        if (fiber.child) stack.push(fiber.child);
     }
 
-    // Try ★ ↔ (R) variants for refined items
-    for (const variant of getRefinedNameVariants(itemName)) {
-        for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-            if (detail.name === variant) {
-                return hrid;
-            }
-        }
-    }
-
-    return null;
+    return found;
 }
 
 /**

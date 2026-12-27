@@ -4,6 +4,7 @@
  */
 
 import config from '../../core/config.js';
+import domObserver from '../../core/dom-observer.js';
 import marketAPI from '../../api/marketplace.js';
 import combatStatsDataCollector from './combat-stats-data-collector.js';
 import { calculateAllPlayerStats } from './combat-stats-calculator.js';
@@ -19,7 +20,7 @@ import expectedValueCalculator from '../market/expected-value-calculator.js';
 class CombatStatsUI {
     constructor() {
         this.isInitialized = false;
-        this.observer = null;
+        this.unregisterObserver = null;
         this.popup = null;
     }
 
@@ -47,34 +48,20 @@ class CombatStatsUI {
     }
 
     /**
-     * Start MutationObserver to watch for Combat panel
+     * Watch for the Combat panel appearing
      */
     startObserver() {
-        this.observer = new MutationObserver((mutations) => {
-            for (const mutation of mutations) {
-                for (const addedNode of mutation.addedNodes) {
-                    if (addedNode.nodeType !== Node.ELEMENT_NODE) continue;
-
-                    // Check for Combat Panel appearing
-                    if (addedNode.classList?.contains('MainPanel_subPanelContainer__1i-H9')) {
-                        const combatPanel = addedNode.querySelector('[class*="CombatPanel_combatPanel"]');
-                        if (combatPanel) {
-                            this.injectButton();
-                        }
-                    }
-
-                    // Check for initial page load
-                    if (addedNode.classList?.contains('GamePage_contentPanel__Zx4FH')) {
-                        const combatPanel = addedNode.querySelector('[class*="CombatPanel_combatPanel"]');
-                        if (combatPanel) {
-                            this.injectButton();
-                        }
-                    }
+        this.unregisterObserver = domObserver.register('CombatStatsUI', (addedNode) => {
+            // Sub panel opened, or the whole page on initial load
+            if (
+                addedNode.classList.contains('MainPanel_subPanelContainer__1i-H9') ||
+                addedNode.classList.contains('GamePage_contentPanel__Zx4FH')
+            ) {
+                if (addedNode.querySelector('[class*="CombatPanel_combatPanel"]')) {
+                    this.injectButton();
                 }
             }
         });
-
-        this.observer.observe(document.body, { childList: true, subtree: true });
 
         // Try to inject button immediately if Combat panel is already visible
         setTimeout(() => this.injectButton(), 1000);
@@ -1213,9 +1200,9 @@ class CombatStatsUI {
      * Cleanup
      */
     cleanup() {
-        if (this.observer) {
-            this.observer.disconnect();
-            this.observer = null;
+        if (this.unregisterObserver) {
+            this.unregisterObserver();
+            this.unregisterObserver = null;
         }
 
         this.closePopup();

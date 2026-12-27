@@ -24,6 +24,7 @@ class EstimatedListingAge {
         this.storageKey = 'marketListingTimestamps';
         this.orderBooksCacheKey = 'marketOrderBooksCache';
         this.isInitialized = false;
+        this.hasUnsavedChanges = false; // True while the last history save has not succeeded
     }
 
     /**
@@ -80,13 +81,8 @@ class EstimatedListingAge {
      * Load initial listings from dataManager (already received via init_character_data)
      */
     loadInitialListings() {
-        const listings = dataManager.getMarketListings();
-
-        for (const listing of listings) {
-            if (listing.id && listing.createdTimestamp) {
-                this.recordListing(listing);
-            }
-        }
+        const listings = dataManager.getMarketListings().filter((listing) => listing.id && listing.createdTimestamp);
+        this._commitHistoryChanges(this._upsertListings(listings));
     }
 
     /**
@@ -146,7 +142,9 @@ class EstimatedListingAge {
      */
     async saveHistoricalData() {
         try {
-            await storage.setJSON(this.storageKey, this.knownListings, 'marketListings', true);
+            this.hasUnsavedChanges = true;
+            const saved = await storage.setJSON(this.storageKey, this.knownListings, 'marketListings', true);
+            this.hasUnsavedChanges = !saved;
         } catch (error) {
             console.error('[EstimatedListingAge] Failed to save historical data:', error);
         }
@@ -170,33 +168,32 @@ class EstimatedListingAge {
         // Handle initial character data
         const initHandler = (data) => {
             if (data.myMarketListings) {
-                for (const listing of data.myMarketListings) {
-                    this.recordListing(listing);
-                }
+                const recorded = this._upsertListings(data.myMarketListings);
                 // Reconcile: any previously-active listing absent from this snapshot is no longer active
-                this._reconcileActiveListings(data.myMarketListings);
+                const reconciled = this._reconcileActiveListings(data.myMarketListings);
+                this._commitHistoryChanges(recorded || reconciled);
             }
         };
 
         // Handle listing updates
         const updateHandler = (data) => {
+            let changed = false;
+
             // Handle newly created listings (user just placed an order)
             if (data.newMarketListings) {
                 for (const listing of data.newMarketListings) {
                     // New listings should start as 'unknown' (will be marked 'active' by history viewer)
                     listing._cheezashaStatus = 'unknown';
-                    this.recordListing(listing);
                 }
+                changed = this._upsertListings(data.newMarketListings) || changed;
             }
 
             // Update all active listings (if provided)
             if (data.myMarketListings) {
-                for (const listing of data.myMarketListings) {
-                    // Active listings - record them but don't set status (let history viewer handle it)
-                    this.recordListing(listing);
-                }
+                // Active listings - record them but don't set status (let history viewer handle it)
+                changed = this._upsertListings(data.myMarketListings) || changed;
                 // Reconcile: any previously-active listing absent from this snapshot is no longer active
-                this._reconcileActiveListings(data.myMarketListings);
+                changed = this._reconcileActiveListings(data.myMarketListings) || changed;
             }
 
             // Handle endMarketListings (confusing name - contains both new AND ending listings)
@@ -227,10 +224,11 @@ class EstimatedListingAge {
                     } else {
                         listing._cheezashaStatus = 'canceled';
                     }
-
-                    this.recordListing(listing);
                 }
+                changed = this._upsertListings(data.endMarketListings) || changed;
             }
+
+            this._commitHistoryChanges(changed);
         };
 
         // Handle order book updates (contains listing IDs for ALL listings)
@@ -280,6 +278,8 @@ class EstimatedListingAge {
 
                 // Update market API with fresh prices from order book
                 if (orderBooks) {
+                    const priceUpdates = [];
+
                     // Handle both array and object format for orderBooks
                     if (Array.isArray(orderBooks)) {
                         // Enhancement level is the ARRAY INDEX
@@ -291,7 +291,7 @@ class EstimatedListingAge {
 
                             // Only update if we have at least one price
                             if (topAsk !== null || topBid !== null) {
-                                marketAPI.updatePrice(itemHrid, enhancementLevel, topAsk, topBid);
+                                priceUpdates.push({ itemHrid, enhancementLevel, ask: topAsk, bid: topBid });
                             }
                         });
                     } else {
@@ -304,10 +304,12 @@ class EstimatedListingAge {
                             const topBid = bids?.length > 0 ? bids[0].price : null;
 
                             if (topAsk !== null || topBid !== null) {
-                                marketAPI.updatePrice(itemHrid, enhancementLevel, topAsk, topBid);
+                                priceUpdates.push({ itemHrid, enhancementLevel, ask: topAsk, bid: topBid });
                             }
                         }
                     }
+
+                    marketAPI.updatePrices(priceUpdates);
                 }
 
                 // Save to storage (debounced)
@@ -355,6 +357,7 @@ class EstimatedListingAge {
      * Any entry with status 'active' or 'unknown' that is absent from the snapshot
      * is downgraded to 'unknown' — it's no longer active but we don't know why.
      * @param {Array} activeListings - Current active listings from the game snapshot
+     * @returns {boolean} True if any status changed (the caller saves)
      */
     _reconcileActiveListings(activeListings) {
         const activeIds = new Set(activeListings.map((l) => l.id));
@@ -365,24 +368,64 @@ class EstimatedListingAge {
                 changed = true;
             }
         }
-        if (changed) {
+        return changed;
+    }
+
+    /**
+     * Save the history once after a batch of in-memory changes.
+     * Also retries when an earlier save failed.
+     * @param {boolean} changed - Whether the batch changed anything
+     */
+    _commitHistoryChanges(changed) {
+        if (changed || this.hasUnsavedChanges) {
             this.saveHistoricalData();
         }
     }
 
     /**
-     * Record a listing with its full data
-     * @param {Object} listing - Full listing object from WebSocket
+     * Record listings in memory with their full data, keeping knownListings sorted by ID
+     * @param {Array} listings - Full listing objects from WebSocket
+     * @returns {boolean} True if anything was added or changed (the caller saves)
      */
-    recordListing(listing) {
+    _upsertListings(listings) {
+        if (listings.length === 0) {
+            return false;
+        }
+
+        const indexById = new Map();
+        this.knownListings.forEach((entry, index) => {
+            if (!indexById.has(entry.id)) indexById.set(entry.id, index);
+        });
+
+        const previousCount = this.knownListings.length;
+        let changed = false;
+        for (const listing of listings) {
+            changed = this._upsertListing(listing, indexById) || changed;
+        }
+
+        if (this.knownListings.length > previousCount) {
+            this.knownListings.sort((a, b) => a.id - b.id);
+        }
+
+        return changed;
+    }
+
+    /**
+     * Add or update a single listing in memory (no sorting, no saving)
+     * @param {Object} listing - Full listing object from WebSocket
+     * @param {Map<number, number>} indexById - Listing ID to knownListings index, updated on insert
+     * @returns {boolean} True if the entry was added or changed
+     */
+    _upsertListing(listing, indexById) {
         if (!listing.createdTimestamp) {
-            return;
+            return false;
         }
 
         const timestamp = new Date(listing.createdTimestamp).getTime();
 
         // Check if we already have this listing
-        const existingIndex = this.knownListings.findIndex((entry) => entry.id === listing.id);
+        const existingIndex = indexById.get(listing.id);
+        const existing = existingIndex === undefined ? null : this.knownListings[existingIndex];
 
         // Determine status (NEVER use listing.status from game data - it's an HRID like "/market_listing_status/active")
         // Priority: new status update from WebSocket > existing status > default unknown
@@ -391,9 +434,9 @@ class EstimatedListingAge {
             // Use explicitly set status from updateHandler (canceled/filled detection)
             // This takes priority over existing status (allows status updates)
             status = listing._cheezashaStatus;
-        } else if (existingIndex !== -1 && this.knownListings[existingIndex].status) {
+        } else if (existing?.status) {
             // Preserve existing tracked status if no new update
-            status = this.knownListings[existingIndex].status;
+            status = existing.status;
         } else {
             // Default to unknown for new listings
             status = 'unknown';
@@ -413,19 +456,20 @@ class EstimatedListingAge {
             status: status,
         };
 
-        if (existingIndex !== -1) {
-            // Update existing entry (in case it had incomplete data)
-            this.knownListings[existingIndex] = entry;
-        } else {
+        if (!existing) {
             // Add new entry
+            indexById.set(listing.id, this.knownListings.length);
             this.knownListings.push(entry);
+            return true;
         }
 
-        // Re-sort by ID
-        this.knownListings.sort((a, b) => a.id - b.id);
+        if (Object.keys(entry).every((key) => Object.is(entry[key], existing[key]))) {
+            return false;
+        }
 
-        // Save to storage (debounced)
-        this.saveHistoricalData();
+        // Update existing entry (in case it had incomplete data)
+        this.knownListings[existingIndex] = entry;
+        return true;
     }
 
     /**

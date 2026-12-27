@@ -180,12 +180,26 @@ const gameData = {
                 }),
             ],
         }),
+        '/abilities/nova': makeAbility('/abilities/nova', {
+            abilityEffects: [makeEffect({ targetType: 'allEnemies', baseDamageFlat: 50 })],
+        }),
+        '/abilities/promote': makeAbility('/abilities/promote', {
+            abilityEffects: [makeEffect({ targetType: 'self', effectType: '/ability_effect_types/promote' })],
+        }),
         '/abilities/stun': makeAbility('/abilities/stun', {
             abilityEffects: [makeEffect({ baseDamageRatio: 1, stunChance: 1, stunDuration: 3e9 })],
         }),
     },
     combatMonsterDetailMap: {
         '/monsters/dummy': makeMonster(100, {}),
+        '/monsters/enchanted_pawn': makeMonster(
+            100,
+            {},
+            { abilities: [{ abilityHrid: '/abilities/promote', level: 1, minDifficultyTier: 0 }] }
+        ),
+        '/monsters/enchanted_rook': makeMonster(150, {}),
+        '/monsters/enchanted_knight': makeMonster(150, {}),
+        '/monsters/enchanted_bishop': makeMonster(150, {}),
         '/monsters/mimic': makeMonster(
             100,
             {
@@ -529,11 +543,52 @@ describe('full labyrinth simulation', () => {
             100
         );
         expect(result.labyAttemptCount).toBeGreaterThan(0);
+        expect(JSON.stringify(result.totalDamageDealt)).not.toMatch(/NaN|null/);
         expect(JSON.stringify(result.attacks)).not.toMatch(/NaN|null/);
     });
 
     it('lets dragons land Dragonbreath', () => {
         const result = run({ level: 150 }, '/monsters/dragon', 100);
         expect(JSON.stringify(result.attacks)).toContain('/abilities/dragonbreath');
+    });
+});
+
+describe('stat recalculation', () => {
+    const snapshot = (unit) => JSON.parse(JSON.stringify(unit.combatDetails));
+
+    it.each(['player', 'monster'])('gives the same %s stats however often it runs', (kind) => {
+        const player = makePlayer({ weapon: '/items/sword' });
+        const { monster } = makeFight(player, '/monsters/mimic');
+        const unit = kind === 'player' ? player : monster;
+        unit.addBuff(makeBuff('/buff_uniques/a', '/buff_types/attack_speed', { ratioBoost: 0.1 }), 0);
+        unit.addBuff(makeBuff('/buff_uniques/b', '/buff_types/life_steal', { flatBoost: 0.1 }), 0);
+        const before = snapshot(unit);
+        unit.updateCombatDetails();
+        unit.updateCombatDetails();
+        expect(snapshot(unit)).toEqual(before);
+    });
+
+    it('restores the original stats once a buff expires', () => {
+        const player = makePlayer();
+        makeFight(player);
+        const before = snapshot(player);
+        player.addBuff(makeBuff('/buff_uniques/a', '/buff_types/critical_rate', { flatBoost: 0.1 }), 0);
+        player.removeExpiredBuffs(5e9);
+        expect(player.combatDetails.combatStats.criticalRate).toBeCloseTo(0.1);
+        player.removeExpiredBuffs(10e9);
+        expect(snapshot(player)).toEqual(before);
+    });
+
+    it('extends a buff that is refreshed at the same strength', () => {
+        const player = makePlayer();
+        const { sim } = makeFight(player);
+        const base = player.combatDetails.totalArmor;
+        sim._applyResistanceRatioBuff(player, 'fortify', 0.1, 5e9);
+        sim.simulationTime = 4e9;
+        sim._applyResistanceRatioBuff(player, 'fortify', 0.1, 5e9);
+        player.removeExpiredBuffs(5e9);
+        expect(player.combatDetails.totalArmor).toBeCloseTo(base * 1.1);
+        player.removeExpiredBuffs(9e9);
+        expect(player.combatDetails.totalArmor).toBeCloseTo(base);
     });
 });

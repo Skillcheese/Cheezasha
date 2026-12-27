@@ -2,7 +2,7 @@ import { describe, test, expect, vi, beforeEach } from 'vitest';
 
 import dataManager from '../core/data-manager.js';
 import loadoutSnapshot from '../features/combat/loadout-snapshot.js';
-import { resolveActionContext } from './action-context.js';
+import { resolveActionContext, withSharedActionContext } from './action-context.js';
 
 vi.mock('../core/data-manager.js', () => ({
     default: {
@@ -87,5 +87,38 @@ describe('resolveActionContext', () => {
 
         expect(loadoutSnapshot.getSnapshotForSkill).toHaveBeenCalledWith(TYPE);
         expect(loadoutSnapshot.getSnapshotDrinksForSkill).toHaveBeenCalledWith(TYPE);
+    });
+});
+
+describe('withSharedActionContext', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        loadoutSnapshot.getSnapshotForSkill.mockReturnValue(null);
+        loadoutSnapshot.getSnapshotDrinksForSkill.mockReturnValue(null);
+        dataManager.getEquipment.mockReturnValue(CURRENT_EQ);
+        dataManager.getActionDrinkSlots.mockReturnValue(CURRENT_DRINKS);
+        dataManager.getInventory.mockReturnValue([{ itemHrid: '/items/current_tea', count: 5 }]);
+    });
+
+    test('resolves each action type once per pass', async () => {
+        await withSharedActionContext(async () => {
+            const first = resolveActionContext(TYPE);
+            first.drinks.length = 0;
+            await null;
+            expect(resolveActionContext(TYPE)).toEqual({ equipment: CURRENT_EQ, drinks: CURRENT_DRINKS });
+            resolveActionContext('/action_types/brewing');
+        });
+        expect(dataManager.getInventory).toHaveBeenCalledTimes(2);
+    });
+
+    test('forgets the contexts after the pass, also when it fails', async () => {
+        const failing = withSharedActionContext(async () => {
+            resolveActionContext(TYPE);
+            throw new Error('failed');
+        });
+        await expect(failing).rejects.toThrow('failed');
+
+        dataManager.getInventory.mockReturnValue([]);
+        expect(resolveActionContext(TYPE).drinks).toEqual([]);
     });
 });

@@ -9,7 +9,6 @@
 import storage from '../../core/storage.js';
 import dataManager from '../../core/data-manager.js';
 import { dismissTooltips } from '../../utils/dom.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
 
 class ActionPanelSort {
     constructor() {
@@ -19,7 +18,6 @@ class ActionPanelSort {
         this.sortMode = 'default'; // 'default' | 'profit' | 'xp' | 'coinsPerXp'
         this.sortTimeout = null; // Debounce timer
         this.initialized = false;
-        this.timerRegistry = createTimerRegistry();
         this.handlers = {};
         this.pinChangeListeners = [];
         this.sortModeListeners = [];
@@ -254,8 +252,6 @@ class ActionPanelSort {
             this.sortTimeout = null;
         }
 
-        this.timerRegistry.clearAll();
-
         // Clear all panel references
         this.panels.clear();
     }
@@ -288,7 +284,6 @@ class ActionPanelSort {
             this.sortPanelsByProfit();
             this.sortTimeout = null;
         }, 300);
-        this.timerRegistry.registerTimeout(this.sortTimeout);
     }
 
     /**
@@ -326,17 +321,8 @@ class ActionPanelSort {
             });
         }
 
-        // Dismiss any open tooltips before reordering (prevents stuck tooltips)
-        // Only dismiss if a tooltip exists and its trigger is not hovered
-        const openTooltip = document.querySelector('.MuiTooltip-popper');
-        if (openTooltip) {
-            const trigger = document.querySelector(`[aria-describedby="${openTooltip.id}"]`);
-            if (!trigger || !trigger.matches(':hover')) {
-                dismissTooltips();
-            }
-        }
-
-        // Sort and reorder each container
+        // Sort each container, and keep those whose tiles are not in that order yet
+        const reorders = [];
         for (const [container, panels] of containerMap.entries()) {
             panels.sort((a, b) => {
                 // Pinned actions always come first
@@ -347,6 +333,24 @@ class ActionPanelSort {
                 return this._compareByMode(a, b, sortMode);
             });
 
+            if (!this._isInOrder(container, panels)) {
+                reorders.push([container, panels]);
+            }
+        }
+
+        if (reorders.length === 0) return;
+
+        // Dismiss any open tooltips before reordering (prevents stuck tooltips)
+        // Only dismiss if a tooltip exists and its trigger is not hovered
+        const openTooltip = document.querySelector('.MuiTooltip-popper');
+        if (openTooltip) {
+            const trigger = document.querySelector(`[aria-describedby="${openTooltip.id}"]`);
+            if (!trigger || !trigger.matches(':hover')) {
+                dismissTooltips();
+            }
+        }
+
+        for (const [container, panels] of reorders) {
             // Reorder DOM elements using DocumentFragment to batch reflows
             // This prevents 50 individual reflows (one per appendChild)
             const fragment = document.createDocumentFragment();
@@ -355,6 +359,23 @@ class ActionPanelSort {
             });
             container.appendChild(fragment);
         }
+    }
+
+    /**
+     * Check whether the panels already are the container's last children, in the given order
+     * (which is what re-appending them would result in).
+     * @param {HTMLElement} container
+     * @param {Array<{panel: HTMLElement}>} panels - Sorted panel entries
+     * @returns {boolean}
+     * @private
+     */
+    _isInOrder(container, panels) {
+        let child = container.lastElementChild;
+        for (let i = panels.length - 1; i >= 0; i--) {
+            if (child !== panels[i].panel) return false;
+            child = child.previousElementSibling;
+        }
+        return true;
     }
 
     /**

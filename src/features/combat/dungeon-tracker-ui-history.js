@@ -4,13 +4,15 @@
  */
 
 import dungeonTrackerStorage from './dungeon-tracker-storage.js';
-import storage from '../../core/storage.js';
+import config from '../../core/config.js';
 import { formatDateTime } from '../../utils/formatters.js';
 
 class DungeonTrackerUIHistory {
     constructor(state, formatTimeFunc) {
         this.state = state;
         this.formatTime = formatTimeFunc;
+        this.lastInputs = null; // What the current display was built from
+        this.isListStale = true; // Run list not yet built from lastInputs
     }
 
     /**
@@ -94,7 +96,9 @@ class DungeonTrackerUIHistory {
     }
 
     /**
-     * Update run history display with grouping and filtering
+     * Update run history display with grouping and filtering.
+     * Cheap to call repeatedly: does nothing until the runs, filters, grouping or date format
+     * change. The run list itself is only built while its section is expanded.
      * @param {HTMLElement} container - Main container element
      */
     async update(container) {
@@ -102,10 +106,26 @@ class DungeonTrackerUIHistory {
         if (!runList) return;
 
         try {
-            // Get all runs from unified storage
-            const allRuns = await dungeonTrackerStorage.getAllRuns();
+            const allRuns = await dungeonTrackerStorage.getRunsSnapshot();
+
+            const inputs = [
+                runList,
+                allRuns,
+                this.state.filterDungeon,
+                this.state.filterTeam,
+                this.state.groupBy,
+                config.getSettingValue('market_listingTimeFormat', '24hour'),
+                config.getSettingValue('market_listingDateFormat', 'MM-DD'),
+            ];
+            if (!this.lastInputs || inputs.some((input, i) => input !== this.lastInputs[i])) {
+                this.lastInputs = inputs;
+                this.isListStale = true;
+            } else if (!this.isListStale || !this.state.isRunHistoryExpanded) {
+                return;
+            }
 
             if (allRuns.length === 0) {
+                this.isListStale = false;
                 runList.innerHTML =
                     '<div style="color: #888; font-style: italic; text-align: center; padding: 8px;">No runs yet</div>';
                 // Update filter dropdowns with empty options
@@ -123,17 +143,21 @@ class DungeonTrackerUIHistory {
             }
 
             if (filteredRuns.length === 0) {
+                this.isListStale = false;
                 runList.innerHTML =
                     '<div style="color: #888; font-style: italic; text-align: center; padding: 8px;">No runs match filters</div>';
                 return;
             }
 
-            // Group runs
-            const groups =
-                this.state.groupBy === 'team' ? this.groupByTeam(filteredRuns) : this.groupByDungeon(filteredRuns);
+            if (this.state.isRunHistoryExpanded) {
+                // Group runs
+                const groups =
+                    this.state.groupBy === 'team' ? this.groupByTeam(filteredRuns) : this.groupByDungeon(filteredRuns);
 
-            // Render grouped runs
-            this.renderGroupedRuns(runList, groups);
+                // Render grouped runs
+                this.renderGroupedRuns(runList, groups);
+                this.isListStale = false;
+            }
 
             // Update filter dropdowns
             const dungeons = [...new Set(allRuns.map((r) => r.dungeonName).filter(Boolean))].sort();
@@ -141,6 +165,7 @@ class DungeonTrackerUIHistory {
             this.updateFilterDropdowns(container, dungeons, teams);
         } catch (error) {
             console.error('[Dungeon Tracker UI History] Update error:', error);
+            this.lastInputs = null; // Try again on the next update
             runList.innerHTML =
                 '<div style="color: #ff6b6b; text-align: center; padding: 8px;">Error loading run history</div>';
         }
@@ -267,7 +292,7 @@ class DungeonTrackerUIHistory {
                 // Find and delete the run from unified storage
                 const allRuns = await dungeonTrackerStorage.getAllRuns();
                 const filteredRuns = allRuns.filter((r) => r.timestamp !== runTimestamp);
-                await storage.setJSON('allRuns', filteredRuns, 'unifiedRuns', true);
+                await dungeonTrackerStorage.saveAllRuns(filteredRuns);
 
                 // Trigger refresh via callback
                 if (this.onDeleteCallback) {

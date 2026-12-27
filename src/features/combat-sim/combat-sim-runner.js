@@ -10,6 +10,7 @@
 // The ?worker suffix is handled by rollup's workerBundlePlugin at build time
 import WORKER_SCRIPT from './combat-sim-worker-entry.js?worker';
 import config from '../../core/config.js';
+import { getEngineGameData } from './engine-game-data.js';
 
 let workerBlobURL = null;
 let taskIdCounter = 0;
@@ -21,18 +22,29 @@ const MAX_WORKERS = 4;
 // food/coffee optimization) instead of spinning up and terminating a fresh Worker per call.
 // Worker boot + module init is the dominant per-call overhead for short sims, not the sim compute
 // itself, so reuse alone is a large, purely mechanical speedup with no change in sim behavior.
-const WORKER_POOL_MAX = typeof navigator !== 'undefined' ? Math.min(navigator.hardwareConcurrency || 4, 16) : 4;
+const WORKER_POOL_MAX = 16;
 let workerPool = []; // { worker, busy, currentTask, lastGameData }
 const taskQueue = []; // tasks waiting for a free worker slot
 
 /**
- * Get an idle pooled worker, creating a new one (up to WORKER_POOL_MAX) if none are idle.
+ * Number of simulation threads allowed: the combatSim_maxThreads setting, or by default all CPU
+ * cores but one, so that the game itself stays responsive.
+ * @returns {number}
+ */
+export function getThreadLimit() {
+    const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+    const setting = config.getSettingValue('combatSim_maxThreads', 0) || 0;
+    return setting > 0 ? Math.min(setting, cores) : Math.max(1, cores - 1);
+}
+
+/**
+ * Get an idle pooled worker, creating a new one (up to the thread limit) if none are idle.
  * @returns {{worker: Worker, busy: boolean, currentTask: Object|null, lastGameData: Object|null}|null}
  */
 function getIdleSlot() {
     const idle = workerPool.find((s) => !s.busy);
     if (idle) return idle;
-    if (workerPool.length < WORKER_POOL_MAX) {
+    if (workerPool.length < getMaxBatchWorkers()) {
         const slot = { worker: new Worker(getWorkerURL()), busy: false, currentTask: null, lastGameData: null };
         workerPool.push(slot);
         return slot;
@@ -82,12 +94,11 @@ function runOnSlot(slot, task) {
         task.reject(new Error(error.message || 'Worker error'));
     };
 
-    let payload = task.message;
-    if (slot.lastGameData === task.message.gameData) {
-        const { gameData: _omit, ...rest } = task.message;
-        payload = rest;
-    } else {
-        slot.lastGameData = task.message.gameData;
+    const { gameData, ...payload } = task.message;
+    const engineGameData = getEngineGameData(gameData);
+    if (slot.lastGameData !== engineGameData) {
+        payload.gameData = engineGameData;
+        slot.lastGameData = engineGameData;
     }
     slot.worker.postMessage(payload);
 }
@@ -103,12 +114,11 @@ function finishSlot(slot) {
 }
 
 /**
- * @returns {number} Max worker count from setting, or hardware concurrency if 0/unset
+ * @returns {number} Max workers for one simulation: the thread limit, by default no more than MAX_WORKERS
  */
 export function getMaxWorkers() {
-    const setting = config.getSettingValue('combatSim_maxThreads', 0) || 0;
-    const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
-    return setting > 0 ? Math.min(setting, cores) : Math.min(MAX_WORKERS, cores);
+    const hasSetting = config.getSettingValue('combatSim_maxThreads', 0) > 0;
+    return hasSetting ? getThreadLimit() : Math.min(MAX_WORKERS, getThreadLimit());
 }
 
 /**
@@ -120,9 +130,7 @@ export function getMaxWorkers() {
  * @returns {number}
  */
 export function getMaxBatchWorkers() {
-    const setting = config.getSettingValue('combatSim_maxThreads', 0) || 0;
-    const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
-    return setting > 0 ? Math.min(setting, cores) : Math.min(WORKER_POOL_MAX, cores);
+    return Math.min(WORKER_POOL_MAX, getThreadLimit());
 }
 
 /**

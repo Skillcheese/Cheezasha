@@ -1836,7 +1836,7 @@ export const settingsGroups = {
                 default: 0,
                 min: 0,
                 max: 32,
-                help: 'Maximum Web Worker threads for simulations (0 = auto, uses all available cores)',
+                help: 'Maximum Web Worker threads for simulations (0 = auto, leaves one CPU core free for the game)',
             },
             combatStats: {
                 id: 'combatStats',

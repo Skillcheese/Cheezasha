@@ -7,11 +7,11 @@
  * multi-zone throughput.
  */
 
-import { buildExtraBuffs } from './combat-sim-runner.js';
+import { buildExtraBuffs, getThreadLimit } from './combat-sim-runner.js';
 import WORKER_SCRIPT from './combat-sim-worker-entry.js?worker';
 import MULTI_WORKER_SCRIPT from './multi-worker-entry.js?worker';
 import { calculateSimRevenue } from './combat-sim-adapter.js';
-import config from '../../core/config.js';
+import { getEngineGameData } from './engine-game-data.js';
 
 let multiWorker = null;
 let multiWorkerBlobURL = null;
@@ -51,9 +51,7 @@ export async function runAllZonesSimulation(params, onProgress) {
     const ONE_HOUR_NS = 3600 * 1e9;
     const simulationTimeLimit = hours * ONE_HOUR_NS;
 
-    const availableCores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
-    const maxThreadsSetting = config.getSettingValue('combatSim_maxThreads', 0) || 0;
-    const maxWorkers = maxThreadsSetting > 0 ? Math.min(maxThreadsSetting, availableCores) : availableCores;
+    const maxWorkers = getThreadLimit();
 
     return new Promise((resolve, reject) => {
         // Store reject so cancelAllZonesSimulation can unblock the promise
@@ -164,9 +162,10 @@ export async function runAllZonesSimulation(params, onProgress) {
             message.workerScript = WORKER_SCRIPT;
             coordinatorHasScript = true;
         }
-        if (coordinatorHasGameData !== gameData) {
-            message.gameData = gameData;
-            coordinatorHasGameData = gameData;
+        const engineGameData = getEngineGameData(gameData);
+        if (coordinatorHasGameData !== engineGameData) {
+            message.gameData = engineGameData;
+            coordinatorHasGameData = engineGameData;
         }
         worker.postMessage(message);
     });

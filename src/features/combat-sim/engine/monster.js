@@ -63,6 +63,26 @@ class Monster extends CombatUnit {
     }
 
     updateCombatDetails() {
+        if (this.baseStats) {
+            this.restoreBaseStats();
+        } else {
+            this.applyMonsterStats();
+            this.saveBaseStats();
+        }
+
+        super.updateCombatDetails();
+
+        // Labyrinth: scale armor and resistances after combat details are calculated
+        if (this.roomLevel > 0) {
+            const scaleFactor = this.roomLevel / LABYRINTH_BASE_ROOM_LEVEL;
+            this.combatDetails.totalArmor *= scaleFactor;
+            this.combatDetails.totalWaterResistance *= scaleFactor;
+            this.combatDetails.totalNatureResistance *= scaleFactor;
+            this.combatDetails.totalFireResistance *= scaleFactor;
+        }
+    }
+
+    applyMonsterStats() {
         const combatMonsterDetailMap = getGameData().combatMonsterDetailMap;
         const gameMonster = combatMonsterDetailMap[this.hrid];
 
@@ -179,17 +199,6 @@ class Monster extends CombatUnit {
 
         if (this.combatDetails.combatStats.attackInterval === 0) {
             this.combatDetails.combatStats.attackInterval = gameMonster.combatDetails.attackInterval;
-        }
-
-        super.updateCombatDetails();
-
-        // Labyrinth: scale armor and resistances after combat details are calculated
-        if (this.roomLevel > 0) {
-            const scaleFactor = this.roomLevel / LABYRINTH_BASE_ROOM_LEVEL;
-            this.combatDetails.totalArmor *= scaleFactor;
-            this.combatDetails.totalWaterResistance *= scaleFactor;
-            this.combatDetails.totalNatureResistance *= scaleFactor;
-            this.combatDetails.totalFireResistance *= scaleFactor;
         }
     }
 }

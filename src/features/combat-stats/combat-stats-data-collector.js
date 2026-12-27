@@ -192,9 +192,11 @@ class CombatStatsDataCollector {
     }
 
     /**
-     * Save consumable tracking state to storage
+     * Save consumable tracking state to storage.
+     * Not async on purpose: a debounced write's promise only resolves once it reaches the
+     * database, seconds later, and callers must not hold on to their message data that long.
      */
-    async saveConsumableTracking() {
+    saveConsumableTracking() {
         try {
             const MAX_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -218,7 +220,7 @@ class CombatStatsDataCollector {
                 elapsedMs: cappedElapsed,
                 saveTimestamp: Date.now(),
             };
-            await storage.setJSON('consumableTracker', toSave, 'combatStats');
+            storage.setJSON('consumableTracker', toSave, 'combatStats');
 
             // Save party member trackers (MCS-style)
             const partyTrackersToSave = {};
@@ -246,10 +248,10 @@ class CombatStatsDataCollector {
                     };
                 }
             });
-            await storage.setJSON('partyConsumableTrackers', partyTrackersToSave, 'combatStats');
+            storage.setJSON('partyConsumableTrackers', partyTrackersToSave, 'combatStats');
 
             // Save party snapshots
-            await storage.setJSON('partyConsumableSnapshots', this.partyConsumableSnapshots, 'combatStats');
+            storage.setJSON('partyConsumableSnapshots', this.partyConsumableSnapshots, 'combatStats');
         } catch (error) {
             console.error('[Combat Stats] Error saving consumable tracking:', error);
         }
@@ -281,7 +283,7 @@ class CombatStatsDataCollector {
      * NOTE: This event only fires for the CURRENT PLAYER (solo tracking)
      * @param {Object} data - Consumable update data
      */
-    async onConsumableUsed(data) {
+    onConsumableUsed(data) {
         try {
             // Skip ability consumptions
             const itemHrid = data.consumable?.itemHrid;
@@ -324,7 +326,7 @@ class CombatStatsDataCollector {
             }
 
             // Persist after each consumption (MCS-style)
-            await this.saveConsumableTracking();
+            this.saveConsumableTracking();
         } catch (error) {
             console.error('[Combat Stats] Error processing consumable event:', error);
         }
@@ -334,7 +336,7 @@ class CombatStatsDataCollector {
      * Handle new_battle message (fires during combat)
      * @param {Object} data - new_battle message data
      */
-    async onNewBattle(data) {
+    onNewBattle(data) {
         try {
             // Only process if we have players data
             if (!data.players || data.players.length === 0) {
@@ -487,9 +489,6 @@ class CombatStatsDataCollector {
                 }
             });
 
-            // Persist party tracking data
-            await this.saveConsumableTracking();
-
             // Extract combat data
             const combatData = {
                 timestamp: Date.now(),
@@ -609,10 +608,10 @@ class CombatStatsDataCollector {
             this.latestCombatData = combatData;
 
             // Store in IndexedDB
-            await storage.setJSON('latestCombatRun', combatData, 'combatStats');
+            storage.setJSON('latestCombatRun', combatData, 'combatStats');
 
-            // Also save tracking state periodically
-            await this.saveConsumableTracking();
+            // Persist the tracking state, now that this message has been fully applied
+            this.saveConsumableTracking();
         } catch (error) {
             console.error('[Combat Stats] Error collecting combat data:', error);
         }

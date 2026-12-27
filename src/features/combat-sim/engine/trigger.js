@@ -6,6 +6,8 @@ class Trigger {
         this.conditionHrid = conditionHrid;
         this.comparatorHrid = comparatorHrid;
         this.value = value;
+        // Buff (or buff name prefix) that buff conditions look for
+        this.buffHrid = '/buff_uniques' + conditionHrid.slice(conditionHrid.lastIndexOf('/'));
     }
 
     static createFromDTO(dto) {
@@ -68,26 +70,35 @@ class Trigger {
         let dependencyValue;
         switch (this.conditionHrid) {
             case '/combat_trigger_conditions/number_of_active_units':
-                dependencyValue = dependency.filter((unit) => unit.combatDetails.currentHitpoints > 0).length;
+                dependencyValue = 0;
+                for (const unit of dependency) {
+                    if (unit.combatDetails.currentHitpoints > 0) dependencyValue++;
+                }
                 break;
             case '/combat_trigger_conditions/number_of_dead_units':
-                dependencyValue = dependency.filter((unit) => unit.combatDetails.currentHitpoints <= 0).length;
+                dependencyValue = 0;
+                for (const unit of dependency) {
+                    if (unit.combatDetails.currentHitpoints <= 0) dependencyValue++;
+                }
                 break;
-            case '/combat_trigger_conditions/lowest_hp_percentage':
-                dependencyValue =
-                    dependency
-                        .filter((unit) => unit.combatDetails.currentHitpoints > 0)
-                        .reduce((prev, curr) => {
-                            const currentHpPercentage =
-                                curr.combatDetails.currentHitpoints / curr.combatDetails.maxHitpoints;
-                            return currentHpPercentage < prev ? currentHpPercentage : prev;
-                        }, 2) * 100;
+            case '/combat_trigger_conditions/lowest_hp_percentage': {
+                let lowest = 2;
+                for (const unit of dependency) {
+                    const { currentHitpoints, maxHitpoints } = unit.combatDetails;
+                    if (currentHitpoints > 0 && currentHitpoints / maxHitpoints < lowest) {
+                        lowest = currentHitpoints / maxHitpoints;
+                    }
+                }
+                dependencyValue = lowest * 100;
                 break;
+            }
             default:
-                dependencyValue = dependency
-                    .filter((unit) => unit.combatDetails.currentHitpoints > 0)
-                    .map((unit) => this.getDependencyValue(unit, currentTime))
-                    .reduce((prev, cur) => prev + cur, 0);
+                dependencyValue = 0;
+                for (const unit of dependency) {
+                    if (unit.combatDetails.currentHitpoints > 0) {
+                        dependencyValue += this.getDependencyValue(unit, currentTime);
+                    }
+                }
                 break;
         }
 
@@ -128,8 +139,7 @@ class Trigger {
             case '/combat_trigger_conditions/maim':
             case '/combat_trigger_conditions/curse':
             case '/combat_trigger_conditions/weaken': {
-                const buffHrid = '/buff_uniques' + this.conditionHrid.slice(this.conditionHrid.lastIndexOf('/'));
-                return source.combatBuffs[buffHrid];
+                return source.combatBuffs.get(this.buffHrid);
             }
             case '/combat_trigger_conditions/critical_aura':
             case '/combat_trigger_conditions/critical_coffee':
@@ -148,9 +158,10 @@ class Trigger {
             case '/combat_trigger_conditions/speed_aura':
             case '/combat_trigger_conditions/toughness':
             case '/combat_trigger_conditions/enrage': {
-                const buffPrefix = '/buff_uniques' + this.conditionHrid.slice(this.conditionHrid.lastIndexOf('/'));
-                const buffs = Object.keys(source.combatBuffs).filter((buff) => buff.startsWith(buffPrefix));
-                return source.combatBuffs[buffs?.[0]];
+                for (const [uniqueHrid, buff] of source.combatBuffs) {
+                    if (uniqueHrid.startsWith(this.buffHrid)) return buff;
+                }
+                return undefined;
             }
             case '/combat_trigger_conditions/current_hp':
                 return source.combatDetails.currentHitpoints;

@@ -22,11 +22,52 @@
 import dataManager from '../core/data-manager.js';
 import loadoutSnapshot from '../features/combat/loadout-snapshot.js';
 
+// Open passes and the contexts resolved in them. Production builds bundle a copy of this module into
+// several libraries, so the state is shared through the global object.
+const PASS_KEY = '__cheezashaActionContextPass';
+if (!globalThis[PASS_KEY]) {
+    globalThis[PASS_KEY] = { depth: 0, contexts: new Map() };
+}
+const pass = globalThis[PASS_KEY];
+
+/**
+ * Run an update pass over many actions, resolving the context of each action type only once.
+ * The pass must not wait for anything but already available data (no network, storage or timers),
+ * so that inventory and equipment can't change while it runs.
+ * @template T
+ * @param {() => Promise<T>} callback
+ * @returns {Promise<T>}
+ */
+export async function withSharedActionContext(callback) {
+    pass.depth++;
+    try {
+        return await callback();
+    } finally {
+        pass.depth--;
+        if (pass.depth === 0) pass.contexts.clear();
+    }
+}
+
 /**
  * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
  * @returns {{equipment: Map, drinks: Array}}
  */
 export function resolveActionContext(actionTypeHrid) {
+    if (pass.depth === 0) return computeActionContext(actionTypeHrid);
+
+    let context = pass.contexts.get(actionTypeHrid);
+    if (!context) {
+        context = computeActionContext(actionTypeHrid);
+        pass.contexts.set(actionTypeHrid, context);
+    }
+    return { equipment: context.equipment, drinks: [...context.drinks] };
+}
+
+/**
+ * @param {string} actionTypeHrid
+ * @returns {{equipment: Map, drinks: Array}}
+ */
+function computeActionContext(actionTypeHrid) {
     const rawDrinks =
         loadoutSnapshot.getSnapshotDrinksForSkill(actionTypeHrid) ?? dataManager.getActionDrinkSlots(actionTypeHrid);
 
@@ -42,4 +83,4 @@ export function resolveActionContext(actionTypeHrid) {
     };
 }
 
-export default { resolveActionContext };
+export default { resolveActionContext, withSharedActionContext };

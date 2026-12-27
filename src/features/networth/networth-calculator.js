@@ -19,6 +19,7 @@ import { calculateDungeonTokenValue } from '../../utils/token-valuation.js';
 import expectedValueCalculator from '../market/expected-value-calculator.js';
 import config from '../../core/config.js';
 import networthCache from './networth-cache.js';
+import { getAnyOutputActions, getPrimaryOutputActions } from './action-output-maps.js';
 import { getItemPrice, getItemPrices } from '../../utils/market-data.js';
 import { calculateItemValueBatch } from '../../utils/networth-worker-manager.js';
 import { DUNGEON_CHEST_CHEST_KEYS } from '../combat-stats/combat-stats-calculator.js';
@@ -250,41 +251,31 @@ function calculateCraftingCost(itemHrid) {
     if (!gameData) return 0;
 
     // Find the action that produces this item
-    for (const action of Object.values(gameData.actionDetailMap || {})) {
-        if (action.outputItems) {
-            for (const output of action.outputItems) {
-                if (output.itemHrid === itemHrid) {
-                    // Found the crafting action, calculate material costs
-                    let inputCost = 0;
+    const produced = getAnyOutputActions(gameData.actionDetailMap).get(itemHrid);
+    if (!produced) return 0;
 
-                    // Add input items
-                    if (action.inputItems && action.inputItems.length > 0) {
-                        for (const input of action.inputItems) {
-                            const inputPrice = getMarketPrice(input.itemHrid, 0, null);
-                            inputCost += inputPrice * input.count;
-                        }
-                    }
+    const { action, outputCount } = produced;
+    let inputCost = 0;
 
-                    // Apply Artisan Tea reduction (0.9x) to input materials
-                    inputCost *= 0.9;
-
-                    // Add upgrade item cost (not affected by Artisan Tea)
-                    let upgradeCost = 0;
-                    if (action.upgradeItemHrid) {
-                        const upgradePrice = getMarketPrice(action.upgradeItemHrid, 0, null);
-                        upgradeCost = upgradePrice;
-                    }
-
-                    const totalCost = inputCost + upgradeCost;
-
-                    // Divide by output count to get per-item cost
-                    return totalCost / (output.count || 1);
-                }
-            }
+    // Add input items
+    if (action.inputItems && action.inputItems.length > 0) {
+        for (const input of action.inputItems) {
+            const inputPrice = getMarketPrice(input.itemHrid, 0, null);
+            inputCost += inputPrice * input.count;
         }
     }
 
-    return 0;
+    // Apply Artisan Tea reduction (0.9x) to input materials
+    inputCost *= 0.9;
+
+    // Add upgrade item cost (not affected by Artisan Tea)
+    let upgradeCost = 0;
+    if (action.upgradeItemHrid) {
+        upgradeCost = getMarketPrice(action.upgradeItemHrid, 0, null);
+    }
+
+    // Divide by output count to get per-item cost
+    return (inputCost + upgradeCost) / outputCount;
 }
 
 /**
@@ -455,6 +446,7 @@ async function calculateItemValuesParallel(items, priceCache, gameData) {
             ? (async () => {
                   const priceMap = {};
                   if (priceCache) {
+                      const networthMode = config.getSettingValue('networth_pricingMode') || 'ask';
                       for (const [key, prices] of priceCache.entries()) {
                           if (typeof prices === 'number') {
                               priceMap[key] = prices;
@@ -463,7 +455,6 @@ async function calculateItemValuesParallel(items, priceCache, gameData) {
                               priceMap[key + '_ask'] = prices.ask;
                               priceMap[key + '_bid'] = prices.bid;
                               // Store selected pricing mode at the base key for worker item valuation
-                              const networthMode = config.getSettingValue('networth_pricingMode') || 'ask';
                               const modePrice = prices[networthMode];
                               priceMap[key] = modePrice && modePrice > 0 ? modePrice : prices.ask;
                           } else {
@@ -550,6 +541,7 @@ export async function calculateNetworth() {
     // OPTIMIZATION: Pre-fetch all market prices in one batch
     const itemsToPrice = [];
     const itemsToFetch = new Set();
+    const primaryOutputActions = getPrimaryOutputActions(gameData.actionDetailMap);
 
     // Helper to recursively add upgrade items
     const addItemWithUpgrades = (itemHrid) => {
@@ -557,24 +549,19 @@ export async function calculateNetworth() {
         itemsToFetch.add(itemHrid);
 
         // Find the crafting action for this item
-        for (const actionHrid in gameData.actionDetailMap) {
-            const action = gameData.actionDetailMap[actionHrid];
-            if (action.outputItems && action.outputItems.length > 0 && action.outputItems[0].itemHrid === itemHrid) {
-                // Add all input materials to price fetch list
-                if (action.inputItems) {
-                    for (const input of action.inputItems) {
-                        if (!itemsToFetch.has(input.itemHrid)) {
-                            itemsToFetch.add(input.itemHrid);
-                        }
-                    }
-                }
+        const action = primaryOutputActions.get(itemHrid);
+        if (!action) return;
 
-                // If this item has an upgrade item (e.g., refined items), recursively fetch that too
-                if (action.upgradeItemHrid) {
-                    addItemWithUpgrades(action.upgradeItemHrid); // Recursive call
-                }
-                break;
+        // Add all input materials to price fetch list
+        if (action.inputItems) {
+            for (const input of action.inputItems) {
+                itemsToFetch.add(input.itemHrid);
             }
+        }
+
+        // If this item has an upgrade item (e.g., refined items), recursively fetch that too
+        if (action.upgradeItemHrid) {
+            addItemWithUpgrades(action.upgradeItemHrid); // Recursive call
         }
     };
 

@@ -9,13 +9,17 @@ import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { calculateDrinkRemainingSeconds, calculateQueueTimeSeconds } from '../../utils/drink-calculator.js';
+import { findFibersForElements } from '../../utils/game-lookups.js';
+import { createVisibleTask } from '../../utils/visible-task.js';
 
 const SECONDS_PER_HOUR = 3600;
+const UPDATE_DEBOUNCE_MS = 300;
 
 class DrinkTimer {
     constructor() {
         this.initialized = false;
         this.observers = [];
+        this.updateTimer = null;
     }
 
     initialize() {
@@ -45,12 +49,18 @@ class DrinkTimer {
         );
         this.observers.push(unregisterEnhancing);
 
-        const onUpdate = () => this._updateAllPanels();
+        const refreshTask = createVisibleTask(() => this._updateAllPanels());
+        const onUpdate = () => {
+            clearTimeout(this.updateTimer);
+            this.updateTimer = setTimeout(() => refreshTask.run(), UPDATE_DEBOUNCE_MS);
+        };
         dataManager.on('consumables_updated', onUpdate);
         dataManager.on('items_updated', onUpdate);
         this.observers.push(() => {
             dataManager.off('consumables_updated', onUpdate);
             dataManager.off('items_updated', onUpdate);
+            clearTimeout(this.updateTimer);
+            refreshTask.cancel();
         });
 
         this._updateAllPanels();
@@ -70,18 +80,38 @@ class DrinkTimer {
     }
 
     _updatePanel(consumablesContainer) {
-        consumablesContainer.querySelector('.mwi-drink-timer')?.remove();
-
         const slotsEl = consumablesContainer.querySelector(
             '[class*="ActionTypeConsumableSlots_actionTypeConsumableSlots"]'
         );
-        if (!slotsEl) return;
+        const timer = slotsEl ? this._createTimer(slotsEl) : null;
 
+        const existing = consumablesContainer.querySelector('.mwi-drink-timer');
+        if (
+            timer &&
+            existing &&
+            existing.previousElementSibling === slotsEl &&
+            existing.innerHTML === timer.innerHTML
+        ) {
+            return;
+        }
+
+        existing?.remove();
+        if (timer) {
+            slotsEl.insertAdjacentElement('afterend', timer);
+        }
+    }
+
+    /**
+     * Build the timer element for a consumable slots element.
+     * @param {HTMLElement} slotsEl
+     * @returns {HTMLElement|null} Null when there is nothing to show
+     */
+    _createTimer(slotsEl) {
         const actionTypeHrid = this._getActionTypeHrid(slotsEl);
-        if (!actionTypeHrid || actionTypeHrid === '/action_types/combat') return;
+        if (!actionTypeHrid || actionTypeHrid === '/action_types/combat') return null;
 
         const drinks = calculateDrinkRemainingSeconds(actionTypeHrid);
-        if (!drinks.length) return;
+        if (!drinks.length) return null;
 
         const thresholdSeconds = config.getSettingValue('drinkTimer_warningThreshold', 24) * SECONDS_PER_HOUR;
         const queueSeconds = calculateQueueTimeSeconds(actionTypeHrid);
@@ -114,7 +144,7 @@ class DrinkTimer {
             }
         }
 
-        slotsEl.insertAdjacentElement('afterend', wrapper);
+        return wrapper;
     }
 
     /**
@@ -122,17 +152,7 @@ class DrinkTimer {
      * The prop lives one level up in the return fiber.
      */
     _getActionTypeHrid(slotsEl) {
-        const root = document.getElementById('root');
-        const rootFiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-        if (!rootFiber) return null;
-
-        function walk(f, target) {
-            if (!f) return null;
-            if (f.stateNode === target) return f;
-            return walk(f.child, target) || walk(f.sibling, target);
-        }
-
-        const fiber = walk(rootFiber, slotsEl);
+        const fiber = findFibersForElements([slotsEl]).get(slotsEl);
         return fiber?.return?.memoizedProps?.actionTypeHrid ?? null;
     }
 

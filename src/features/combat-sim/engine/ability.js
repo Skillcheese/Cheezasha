@@ -206,14 +206,13 @@ class Ability {
             return true;
         }
 
-        let shouldTrigger = true;
         for (const trigger of this.triggers) {
             if (!trigger.isActive(source, target, friendlies, enemies, currentTime)) {
-                shouldTrigger = false;
+                return false;
             }
         }
 
-        return shouldTrigger;
+        return true;
     }
 }
 

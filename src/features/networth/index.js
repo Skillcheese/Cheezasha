@@ -11,11 +11,15 @@ import { calculateNetworth } from './networth-calculator.js';
 import { networthHeaderDisplay, networthInventoryDisplay } from './networth-display.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { createPauseRegistry } from '../../utils/pause-registry.js';
+import { createVisibleTask } from '../../utils/visible-task.js';
 import networthCache from './networth-cache.js';
 import networthHistory from './networth-history.js';
 import networthHistoryChart from './networth-history-chart.js';
 import { initExclusions } from './networth-exclusions.js';
 import networthExclusionPopup from './networth-exclusion-popup.js';
+
+const ITEMS_UPDATE_DELAY = 500; // Lets a burst of inventory changes finish first
+const ITEMS_UPDATE_INTERVAL = 15000; // Inventory changes recalculate at most this often
 
 class NetworthFeature {
     constructor() {
@@ -27,7 +31,14 @@ class NetworthFeature {
         this.pricingModeHandler = null;
         this.itemsUpdateHandler = null;
         this.priceUpdateDebounceTimer = null;
-        this.itemsUpdateDebounceTimer = null;
+        this.itemsUpdateTimer = null;
+        this.lastRecalculationAt = 0;
+        // Nobody sees the result while the tab is hidden, so wait until it is shown
+        this.refreshTask = createVisibleTask(() => {
+            if (this.isActive && connectionState.isConnected()) {
+                this.recalculate();
+            }
+        });
     }
 
     /**
@@ -87,11 +98,7 @@ class NetworthFeature {
         this.priceUpdateHandler = () => {
             // Debounce price updates to avoid excessive recalculation
             clearTimeout(this.priceUpdateDebounceTimer);
-            this.priceUpdateDebounceTimer = setTimeout(() => {
-                if (this.isActive && connectionState.isConnected()) {
-                    this.recalculate();
-                }
-            }, 1000); // 1 second debounce for price updates
+            this.priceUpdateDebounceTimer = setTimeout(() => this.refreshTask.run(), 1000);
         };
 
         marketAPI.on(this.priceUpdateHandler);
@@ -107,50 +114,44 @@ class NetworthFeature {
 
         // Listen for inventory changes
         this.itemsUpdateHandler = () => {
-            // Debounce item updates with a maxWait so continuous actions still trigger a refresh
-            clearTimeout(this.itemsUpdateDebounceTimer);
-            this.itemsUpdateDebounceTimer = setTimeout(() => {
-                if (this.isActive && connectionState.isConnected()) {
-                    clearTimeout(this.itemsUpdateMaxWaitTimer);
-                    this.itemsUpdateMaxWaitTimer = null;
-                    this.recalculate();
-                }
-            }, 500); // 500ms debounce for inventory changes
+            if (this.itemsUpdateTimer) return;
 
-            // maxWait: force a recalculation at least every 30s under continuous load
-            if (!this.itemsUpdateMaxWaitTimer) {
-                this.itemsUpdateMaxWaitTimer = setTimeout(() => {
-                    this.itemsUpdateMaxWaitTimer = null;
-                    clearTimeout(this.itemsUpdateDebounceTimer);
-                    this.itemsUpdateDebounceTimer = null;
-                    if (this.isActive && connectionState.isConnected()) {
-                        this.recalculate();
-                    }
-                }, 5000);
-            }
+            const nextAllowedAt = this.lastRecalculationAt + ITEMS_UPDATE_INTERVAL;
+            this.itemsUpdateTimer = setTimeout(
+                () => {
+                    this.itemsUpdateTimer = null;
+                    this.refreshTask.run();
+                },
+                Math.max(ITEMS_UPDATE_DELAY, nextAllowedAt - Date.now())
+            );
         };
 
         dataManager.on('items_updated', this.itemsUpdateHandler);
     }
 
     /**
-     * Pause event listeners (called when tab is hidden)
+     * Drop scheduled recalculations (called when the connection is lost)
      */
     pauseListeners() {
-        // Clear any pending debounce timers
         clearTimeout(this.priceUpdateDebounceTimer);
-        clearTimeout(this.itemsUpdateDebounceTimer);
-        clearTimeout(this.itemsUpdateMaxWaitTimer);
-        this.itemsUpdateMaxWaitTimer = null;
+        clearTimeout(this.itemsUpdateTimer);
+        this.itemsUpdateTimer = null;
+        this.refreshTask.cancel();
     }
 
     /**
-     * Resume event listeners (called when tab is visible)
+     * Catch up after a lost connection
      */
     resumeListeners() {
-        // Recalculate immediately when resuming
-        if (this.isActive && connectionState.isConnected()) {
-            this.recalculate();
+        this.refreshTask.run();
+    }
+
+    /**
+     * Do a recalculation that is being held back because the tab is hidden, if there is one
+     */
+    async refreshIfHeldBack() {
+        if (this.refreshTask.isPending()) {
+            await this.recalculate();
         }
     }
 
@@ -161,6 +162,12 @@ class NetworthFeature {
         if (!connectionState.isConnected()) {
             return;
         }
+
+        // Everything scheduled so far is covered by this recalculation
+        clearTimeout(this.itemsUpdateTimer);
+        this.itemsUpdateTimer = null;
+        this.refreshTask.cancel();
+        this.lastRecalculationAt = Date.now();
 
         try {
             // Calculate networth
@@ -187,11 +194,7 @@ class NetworthFeature {
      * Disable the feature
      */
     disable() {
-        // Clear debounce timers
-        clearTimeout(this.priceUpdateDebounceTimer);
-        clearTimeout(this.itemsUpdateDebounceTimer);
-        clearTimeout(this.itemsUpdateMaxWaitTimer);
-        this.itemsUpdateMaxWaitTimer = null;
+        this.pauseListeners();
 
         // Unregister event listeners
         if (this.priceUpdateHandler) {

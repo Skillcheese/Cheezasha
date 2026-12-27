@@ -77,7 +77,19 @@ class ActionCountdown {
 
     _onActionCompleted() {
         this.lastCompletedAt = Date.now();
-        setTimeout(() => this._parseTotalTime(), 50);
+        setTimeout(() => {
+            if (!this._isPaused()) this._parseTotalTime();
+        }, 50);
+    }
+
+    /**
+     * Check whether the countdown is on hold because the tab is hidden. Nothing is lost by that:
+     * the first visible tick reads the time and duration from the fill bar again.
+     * Without a fill bar the text itself is the source of the total time, so it has to stay live.
+     * @returns {boolean}
+     */
+    _isPaused() {
+        return document.hidden && !!this.fillBar?.isConnected;
     }
 
     /**
@@ -117,7 +129,7 @@ class ActionCountdown {
     _tick() {
         this.rafId = setTimeout(() => this._tick(), 200);
 
-        if (!this.textEl || !this.textEl.isConnected || !this.totalTime) return;
+        if (!this.textEl || !this.textEl.isConnected || !this.totalTime || this._isPaused()) return;
 
         const span = this.textEl.querySelector('span');
         if (!span) return;
@@ -152,7 +164,10 @@ class ActionCountdown {
 
         if (remaining !== undefined) {
             remaining = Math.max(0, remaining);
-            span.textContent = remaining.toFixed(1) + 's / ' + this.totalTime.toFixed(1) + 's';
+            const text = remaining.toFixed(1) + 's / ' + this.totalTime.toFixed(1) + 's';
+            if (span.textContent !== text) {
+                span.textContent = text;
+            }
         }
     }
 

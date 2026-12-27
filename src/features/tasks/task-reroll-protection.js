@@ -12,6 +12,8 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import storage from '../../core/storage.js';
 import webSocketHook from '../../core/websocket.js';
+import { createCoalescedCallback } from '../../utils/timer-registry.js';
+import { getQuestsForCards } from './task-quest-fiber.js';
 
 const STORAGE_KEY_PREFIX = 'taskProtectedHrids';
 
@@ -49,12 +51,24 @@ class TaskRerollProtection {
         this.coinThreshold = await storage.get('taskCapCoinThreshold', 'settings', 320000);
         this.cowbellThreshold = await storage.get('taskCapCowbellThreshold', 'settings', 32);
 
-        // Watch for task cards appearing
+        // Watch for task cards appearing. Cards that appear together are processed in one pass.
+        const pendingCards = new Set();
+        const processPending = createCoalescedCallback(
+            () => {
+                const cards = [...pendingCards];
+                pendingCards.clear();
+                this._processCards(cards);
+            },
+            { delay: 150, maxWait: Infinity }
+        );
+        this.unregisterHandlers.push(processPending.cancel);
+
         const unregister = domObserver.onClass(
             'TaskRerollProtection',
             'RandomTask_randomTask',
             (taskNode) => {
-                setTimeout(() => this._processTaskCard(taskNode), 150);
+                pendingCards.add(taskNode);
+                processPending.schedule();
             },
             { debounce: true }
         );
@@ -87,9 +101,20 @@ class TaskRerollProtection {
      * @private
      */
     _processAllCards() {
-        const cards = document.querySelectorAll('[class*="RandomTask_randomTask"]');
+        this._processCards([...document.querySelectorAll('[class*="RandomTask_randomTask"]')]);
+    }
+
+    /**
+     * Process several task cards, looking up all their quests at once.
+     * @param {HTMLElement[]} cards
+     * @private
+     */
+    _processCards(cards) {
+        if (cards.length === 0) return;
+
+        const quests = getQuestsForCards(cards);
         for (const card of cards) {
-            this._processTaskCard(card);
+            this._processTaskCard(card, quests.get(card));
         }
     }
 
@@ -121,16 +146,15 @@ class TaskRerollProtection {
     /**
      * Process a single task card — check protection status and wire interception.
      * @param {HTMLElement} taskCard
+     * @param {Object|null} quest - Quest of this card
      * @private
      */
-    _processTaskCard(taskCard) {
-        // Get quest data via fiber traversal
-        const quest = this._getQuestFromCard(taskCard);
+    _processTaskCard(taskCard, quest) {
         const hrid = quest?.actionHrid || quest?.monsterHrid || '';
         const isProtected = hrid && this.protectedHrids.has(hrid);
 
         // Check if this card is currently at the reroll cap
-        const isAtCap = this.capProtectionEnabled && this._cardIsAtCap(taskCard);
+        const isAtCap = this.capProtectionEnabled && this._questIsAtCap(quest);
 
         // Update visual state — per-task green takes precedence over cap orange
         if (isProtected && !config.getSetting('taskRerollProtection_hideHighlight')) {
@@ -155,15 +179,14 @@ class TaskRerollProtection {
     }
 
     /**
-     * Returns true if the task card's reroll cost meets or exceeds the configured threshold.
+     * Returns true if the task's reroll cost meets or exceeds the configured threshold.
      * Coin progression: 10K → 20K → 40K → 80K → 160K → 320K (hard cap)
      * Cowbell progression: 1 → 2 → 4 → 8 → 16 → 32 (hard cap)
-     * @param {HTMLElement} taskCard
+     * @param {Object|null} quest
      * @returns {boolean}
      * @private
      */
-    _cardIsAtCap(taskCard) {
-        const quest = this._getQuestFromCard(taskCard);
+    _questIsAtCap(quest) {
         if (!quest) return false;
         const coinCost = Math.min(10000 * Math.pow(2, quest.coinRerollCount), 320000);
         const cowbellCost = Math.min(Math.pow(2, quest.cowbellRerollCount), 32);
@@ -178,45 +201,7 @@ class TaskRerollProtection {
      * @private
      */
     _getQuestFromCard(taskCard) {
-        const rootEl = document.getElementById('root');
-        const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-        if (!rootFiber) return null;
-
-        function walk(fiber, target) {
-            if (!fiber) return null;
-            if (fiber.stateNode === target) return fiber;
-            return walk(fiber.child, target) || walk(fiber.sibling, target);
-        }
-
-        function findQuestInFiber(startFiber) {
-            let f = startFiber?.return;
-            while (f) {
-                if (f.memoizedProps?.characterQuest) {
-                    return f.memoizedProps.characterQuest;
-                }
-                f = f.return;
-            }
-            return null;
-        }
-
-        // Try multiple anchor elements: Go button, any button, the card itself
-        const anchors = [
-            taskCard.querySelector('button.Button_success__6d6kU'),
-            taskCard.querySelector('button'),
-            taskCard.querySelector('[class*="RandomTask_name"]'),
-            taskCard,
-        ];
-
-        for (const anchor of anchors) {
-            if (!anchor) continue;
-            const fiber = walk(rootFiber, anchor);
-            if (fiber) {
-                const quest = findQuestInFiber(fiber);
-                if (quest) return quest;
-            }
-        }
-
-        return null;
+        return getQuestsForCards([taskCard]).get(taskCard);
     }
 
     /**

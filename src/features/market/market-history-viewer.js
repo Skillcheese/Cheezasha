@@ -14,7 +14,7 @@ import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import { formatWithSeparator, formatKMB, formatDateTime } from '../../utils/formatters.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
+import { watchBodyCoalesced } from './coalesced-runner.js';
 import estimatedListingAge from './estimated-listing-age.js';
 
 class MarketHistoryViewer {
@@ -200,38 +200,34 @@ class MarketHistoryViewer {
 
         // Watch for marketplace tabs container to appear
         if (!this.tabCleanupObserver) {
-            this.tabCleanupObserver = createMutationWatcher(
-                document.body,
-                () => {
-                    // Check if marketplace is still active
-                    const tabsContainer = document.querySelector('.MuiTabs-flexContainer[role="tablist"]');
-                    if (!tabsContainer) {
-                        // Marketplace closed, clean up tab
-                        if (this.marketplaceTab && !document.body.contains(this.marketplaceTab)) {
-                            this.marketplaceTab = null;
-                        }
-                        return;
+            this.tabCleanupObserver = watchBodyCoalesced(() => {
+                // Check if marketplace is still active
+                const tabsContainer = document.querySelector('.MuiTabs-flexContainer[role="tablist"]');
+                if (!tabsContainer) {
+                    // Marketplace closed, clean up tab
+                    if (this.marketplaceTab && !document.body.contains(this.marketplaceTab)) {
+                        this.marketplaceTab = null;
                     }
+                    return;
+                }
 
-                    // Check if this is still the marketplace (Market Listings tab exists)
-                    const hasMarketListingsTab = Array.from(tabsContainer.children).some((btn) =>
-                        btn.textContent.includes('Market Listings')
-                    );
+                // Check if this is still the marketplace (Market Listings tab exists)
+                const hasMarketListingsTab = Array.from(tabsContainer.children).some((btn) =>
+                    btn.textContent.includes('Market Listings')
+                );
 
-                    if (!hasMarketListingsTab) {
-                        // No longer on marketplace, clean up
-                        if (this.marketplaceTab && document.body.contains(this.marketplaceTab)) {
-                            this.marketplaceTab.remove();
-                            this.marketplaceTab = null;
-                        }
-                        return;
+                if (!hasMarketListingsTab) {
+                    // No longer on marketplace, clean up
+                    if (this.marketplaceTab && document.body.contains(this.marketplaceTab)) {
+                        this.marketplaceTab.remove();
+                        this.marketplaceTab = null;
                     }
+                    return;
+                }
 
-                    // Try to ensure tab exists
-                    ensureTabExists();
-                },
-                { childList: true, subtree: true }
-            );
+                // Try to ensure tab exists
+                ensureTabExists();
+            });
         }
 
         // Initial attempt
@@ -2878,6 +2874,16 @@ class MarketHistoryViewer {
         }
 
         this.timerRegistry.clearAll();
+
+        // Stop watching for the marketplace tab bar and remove our tab
+        if (this.tabCleanupObserver) {
+            this.tabCleanupObserver();
+            this.tabCleanupObserver = null;
+        }
+        if (this.marketplaceTab) {
+            this.marketplaceTab.remove();
+            this.marketplaceTab = null;
+        }
 
         // Remove modal and all its event listeners
         if (this.modal) {

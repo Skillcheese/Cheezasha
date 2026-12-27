@@ -192,9 +192,8 @@ class CombatUtilities {
             sourceAccuracyRating = sourceAccuracyRating - source.weakenPercentage * sourceAccuracyRating;
         }
 
-        hitChance =
-            Math.pow(sourceAccuracyRating, 1.4) /
-            (Math.pow(sourceAccuracyRating, 1.4) + Math.pow(targetEvasionRating, 1.4));
+        const accuracyPower = Math.pow(sourceAccuracyRating, 1.4);
+        hitChance = accuracyPower / (accuracyPower + Math.pow(targetEvasionRating, 1.4));
 
         if (combatStyle === '/combat_styles/ranged') {
             critChance = 0.3 * hitChance;
@@ -323,10 +322,9 @@ class CombatUtilities {
 
         let retaliationDamageDone = 0;
         if (target.combatDetails.combatStats.retaliation > 0) {
+            const retaliationPower = Math.pow(target.combatDetails.smashAccuracyRating, 1.4);
             const retaliationHitChance =
-                Math.pow(target.combatDetails.smashAccuracyRating, 1.4) /
-                (Math.pow(target.combatDetails.smashAccuracyRating, 1.4) +
-                    Math.pow(source.combatDetails.smashEvasionRating, 1.4));
+                retaliationPower / (retaliationPower + Math.pow(source.combatDetails.smashEvasionRating, 1.4));
 
             if (retaliationHitChance > Math.random()) {
                 let sourceEffectiveArmor = source.combatDetails.totalArmor;

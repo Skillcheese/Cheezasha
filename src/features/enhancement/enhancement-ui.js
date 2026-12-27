@@ -95,6 +95,9 @@ class EnhancementUI {
 
         // Update UI every second during active sessions
         this.updateInterval = setInterval(() => {
+            // Only the elapsed time changes between events; show() and expanding catch up on it
+            if (document.hidden || this.isCollapsed || this.floatingUI?.style.display === 'none') return;
+
             const session = this.getCurrentSession();
             if (session && session.state === SessionState.TRACKING) {
                 this.updateUI();
@@ -622,6 +625,7 @@ class EnhancementUI {
         } else {
             // Expanded state
             this.hideCollapsedSummary();
+            this.updateUI();
             content.style.maxHeight = '600px';
             content.style.opacity = '1';
             content.style.padding = '15px';
@@ -728,7 +732,6 @@ class EnhancementUI {
             clearTimeout(this.updateDebounce);
         }
         this.updateDebounce = setTimeout(() => this.updateUI(), 100);
-        this.timerRegistry.registerTimeout(this.updateDebounce);
     }
 
     /**
@@ -1110,7 +1113,11 @@ class EnhancementUI {
      */
     show() {
         if (this.floatingUI) {
+            const wasHidden = this.floatingUI.style.display === 'none';
             this.floatingUI.style.display = 'flex';
+            if (wasHidden) {
+                this.updateUI();
+            }
         }
     }
 

@@ -932,7 +932,9 @@ if (isCombatSimulatorPage()) {
                     console.error('[Cheezasha] Settings UI initialization failed:', error);
                 });
 
-                await featureRegistry.initializeFeatures();
+                const isComplete = await featureRegistry.initializeFeatures();
+                // After a character switch, features are still being initialized by the switch handler
+                if (!isComplete) return;
 
                 // Health check after initialization
                 setTimeout(async () => {

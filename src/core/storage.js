@@ -332,6 +332,29 @@ class Storage {
     }
 
     /**
+     * Save a frequently changing value at most once per interval. Later values replace the one
+     * waiting to be saved; flushAll() saves it early, on page close or character switch.
+     * @param {string} key - Storage key
+     * @param {*} value - Value to store
+     * @param {string} storeName - Object store name
+     * @param {number} interval - Longest time a value waits to be saved, in ms
+     */
+    setThrottled(key, value, storeName = 'settings', interval = 60000) {
+        if (!this.db) {
+            console.warn(`[Storage] Database not available, cannot save key: ${key}`);
+            return;
+        }
+
+        const timerKey = `${storeName}:${key}`;
+        const pending = this.pendingWrites.get(timerKey);
+        if (pending && this.saveDebounceTimers.has(timerKey)) {
+            pending.value = value;
+        } else {
+            this._debouncedSave(key, value, storeName, interval);
+        }
+    }
+
+    /**
      * Internal: Save to IndexedDB (immediate)
      * @private
      */
@@ -361,7 +384,7 @@ class Storage {
      * Internal: Debounced save
      * @private
      */
-    _debouncedSave(key, value, storeName) {
+    _debouncedSave(key, value, storeName, delay = this.SAVE_DEBOUNCE_DELAY) {
         const timerKey = `${storeName}:${key}`;
 
         const existing = this.pendingWrites.get(timerKey);
@@ -417,7 +440,7 @@ class Storage {
                 for (const r of pending.resolvers) {
                     r(true);
                 }
-            }, this.SAVE_DEBOUNCE_DELAY);
+            }, delay);
 
             this.saveDebounceTimers.set(timerKey, timer);
         });

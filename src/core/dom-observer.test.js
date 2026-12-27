@@ -107,3 +107,76 @@ describe('DOMObserver debounce', () => {
         expect(domObserver.debouncedPending.size).toBe(0);
     });
 });
+
+describe('DOMObserver.onClass filtering', () => {
+    const makeNode = (className, descendantClasses = []) => {
+        const children = descendantClasses.map((value) => ({ getAttribute: () => value }));
+        return {
+            nodeType: 1,
+            className,
+            childElementCount: children.length,
+            querySelectorAll: vi.fn((selector) => {
+                if (selector === '[class]') return children;
+                const target = selector.match(/"(.*)"/)[1];
+                return children.filter((child) => child.getAttribute().includes(target));
+            }),
+        };
+    };
+
+    let domObserver;
+    let dispatch;
+
+    beforeEach(async () => {
+        vi.resetModules();
+        vi.stubGlobal('document', { body: {} });
+        vi.stubGlobal('Node', { ELEMENT_NODE: 1 });
+        vi.stubGlobal(
+            'MutationObserver',
+            class {
+                constructor(callback) {
+                    dispatch = (...nodes) => callback([{ addedNodes: nodes }]);
+                }
+                observe() {}
+            }
+        );
+        domObserver = (await import('./dom-observer.js')).default;
+        domObserver.start();
+    });
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    test('reads a subtree once however many handlers do not match it', () => {
+        const callback = vi.fn();
+        for (let i = 0; i < 100; i++) domObserver.onClass(`handler-${i}`, `Missing_${i}`, callback);
+        const node = makeNode('Panel', ['Row_a', 'Row_b']);
+
+        dispatch(node);
+
+        expect(node.querySelectorAll).toHaveBeenCalledTimes(1);
+        expect(callback).not.toHaveBeenCalled();
+    });
+
+    test('finds the node itself and matching descendants by partial class', () => {
+        const callback = vi.fn();
+        domObserver.onClass('tiles', ['Tile_tile', 'Other'], callback);
+        const self = makeNode('Tile_tile__x1');
+        const container = makeNode('Grid', ['Tile_tile__x1 big', 'Row', 'Tile_tile__x1']);
+
+        dispatch(self, container, makeNode('Unrelated'));
+
+        expect(callback).toHaveBeenCalledTimes(3);
+        expect(callback).toHaveBeenNthCalledWith(1, self);
+    });
+
+    test('does not reuse class names of a previous dispatch of the same node', () => {
+        const callback = vi.fn();
+        domObserver.onClass('late', 'Late', callback);
+        const node = makeNode('Panel', ['Row']);
+        dispatch(node);
+
+        node.querySelectorAll = makeNode('Panel', ['Late_child']).querySelectorAll;
+        dispatch(node);
+
+        expect(callback).toHaveBeenCalledTimes(1);
+    });
+});

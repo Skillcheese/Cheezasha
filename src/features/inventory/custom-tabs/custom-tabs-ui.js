@@ -15,6 +15,7 @@ import domObserver from '../../../core/dom-observer.js';
 import dataManager from '../../../core/data-manager.js';
 import inventorySort from '../inventory-sort.js';
 import inventoryBadgeManager from '../inventory-badge-manager.js';
+import { setDatasetValue, setStyleOrder } from '../dom-write-helpers.js';
 // Lazy accessor: in production multi-bundle builds, the Market bundle can't statically import
 // from Combat (it loads first). Resolve at runtime via window.Cheezasha.Combat, with a fallback
 // to the static import for dev single-bundle builds.
@@ -536,6 +537,7 @@ export default class CustomTabsUI {
         this._tileObserver = null; // MutationObserver for instant tile visibility on React swaps
         this._observedContainer = null; // Container currently being observed by _tileObserver
         this._dragBoundTiles = new WeakSet();
+        this._tilePlacements = new Map(); // tile → {order, tabId} collected during a layout pass
     }
 
     // -----------------------------------------------------------------------
@@ -852,7 +854,9 @@ export default class CustomTabsUI {
         // Add the active class — this makes Inventory_items a flex container,
         // applies display:contents to category wrappers, hides category labels,
         // and hides ALL tiles by default (via CSS).
-        invContainer.classList.add('cheezasha-ct-active');
+        if (!invContainer.classList.contains('cheezasha-ct-active')) {
+            invContainer.classList.add('cheezasha-ct-active');
+        }
         this._applyTileGap(invContainer);
 
         // Ensure the Inventory panel is visible
@@ -865,14 +869,9 @@ export default class CustomTabsUI {
         // Build tile map from all tiles currently in invContainer
         const tileMap = this._buildTileMap(invContainer);
 
-        // Reset all tiles: remove visible class, clear inline order, and drag state
+        // Tiles are only written at the end of the pass (_commitTilePlacements)
         const allTiles = invContainer.querySelectorAll('[class*="Item_itemContainer"]');
-        for (const tile of allTiles) {
-            tile.classList.remove('cheezasha-ct-visible', 'cheezasha-ct-drop-before', 'cheezasha-ct-drop-after');
-            tile.style.order = '';
-            tile.draggable = false;
-            delete tile.dataset.cheezashaTabId;
-        }
+        this._tilePlacements.clear();
 
         // Force full rebuild when tile count OR config item count changed — the lightweight path
         // reuses stale header order values that don't have enough order-space
@@ -919,6 +918,8 @@ export default class CustomTabsUI {
             // Lightweight update: headers already exist, just re-apply tile order/visibility
             this._updateTileVisibility(invContainer, tileMap);
         }
+
+        this._commitTilePlacements(allTiles);
 
         // Attach tile observer if not already watching this container.
         // The observer fires synchronously (as a microtask) after React swaps a tile
@@ -1060,10 +1061,7 @@ export default class CustomTabsUI {
                             lbIndex++;
                         } else {
                             for (const tile of this._claimTilesForHrid(hrid, tileMap)) {
-                                tile.classList.add('cheezasha-ct-visible');
-                                tile.style.order = String(currentOrder++);
-                                tile.dataset.cheezashaTabId = tab.id;
-                                this._setupTileDrag(tile);
+                                this._tilePlacements.set(tile, { order: currentOrder++, tabId: tab.id });
                             }
                         }
                     }
@@ -1100,16 +1098,17 @@ export default class CustomTabsUI {
         const contentContainer = this._findContentContainer();
         if (!contentContainer) return;
 
-        // Show the content container itself
-        contentContainer.style.display = '';
+        const setDisplay = (elem, display) => {
+            if (elem.style.display !== display) elem.style.display = display;
+        };
 
-        // Hide all child panels, then show only the first one (Inventory)
-        for (const child of contentContainer.children) {
-            child.style.display = 'none';
-        }
-        if (contentContainer.children[0]) {
-            contentContainer.children[0].style.display = 'block';
-        }
+        // Show the content container itself
+        setDisplay(contentContainer, '');
+
+        // Show only the first child panel (Inventory)
+        [...contentContainer.children].forEach((child, index) => {
+            setDisplay(child, index === 0 ? 'block' : 'none');
+        });
     }
 
     /**
@@ -1562,10 +1561,7 @@ export default class CustomTabsUI {
                     } else {
                         this._allClaimedHrids?.add(hrid);
                         for (const tile of this._claimTilesForHrid(hrid, tileMap)) {
-                            tile.classList.add('cheezasha-ct-visible');
-                            tile.style.order = String(orderCounter++);
-                            tile.dataset.cheezashaTabId = tab.id;
-                            this._setupTileDrag(tile);
+                            this._tilePlacements.set(tile, { order: orderCounter++, tabId: tab.id });
                             sectionTiles.push(tile);
                         }
                     }
@@ -1738,11 +1734,11 @@ export default class CustomTabsUI {
     }
 
     /**
-     * Mark tiles as visible and assign sequential CSS order values,
+     * Place tiles (visible, with sequential CSS order values) in the current layout pass,
      * sorting by ask/bid value if inventory sort is active.
      * @param {HTMLElement[]} tiles
      * @param {number} startOrder
-     * @param {string} [tabId] - Tab ID to stamp on tiles (empty string for unorganized)
+     * @param {string} tabId - Tab ID to stamp on tiles (empty string for unorganized)
      * @returns {number} next available order counter
      */
     _assignTileOrders(tiles, startOrder, tabId) {
@@ -1755,12 +1751,39 @@ export default class CustomTabsUI {
         }
 
         for (const tile of tiles) {
-            tile.classList.add('cheezasha-ct-visible');
-            tile.style.order = startOrder++;
-            if (tabId !== undefined) tile.dataset.cheezashaTabId = tabId;
-            this._setupTileDrag(tile);
+            this._tilePlacements.set(tile, { order: startOrder++, tabId });
         }
         return startOrder;
+    }
+
+    /**
+     * Apply the placements collected during this layout pass, hiding every other tile.
+     * Only writes what differs from the current DOM, so an unchanged layout costs no restyle.
+     * @param {NodeList} allTiles
+     */
+    _commitTilePlacements(allTiles) {
+        for (const tile of allTiles) {
+            const placement = this._tilePlacements.get(tile);
+
+            // Check first: classList writes the class attribute even when nothing changes
+            for (const dropClass of ['cheezasha-ct-drop-before', 'cheezasha-ct-drop-after']) {
+                if (tile.classList.contains(dropClass)) tile.classList.remove(dropClass);
+            }
+            if (tile.classList.contains('cheezasha-ct-visible') !== !!placement) {
+                tile.classList.toggle('cheezasha-ct-visible', !!placement);
+            }
+
+            if (placement) {
+                setStyleOrder(tile, placement.order);
+                setDatasetValue(tile, 'cheezashaTabId', placement.tabId);
+                this._setupTileDrag(tile);
+            } else {
+                setStyleOrder(tile, '');
+                if (tile.dataset.cheezashaTabId !== undefined) delete tile.dataset.cheezashaTabId;
+                if (tile.draggable) tile.draggable = false;
+            }
+        }
+        this._tilePlacements.clear();
     }
 
     /**
@@ -1769,7 +1792,7 @@ export default class CustomTabsUI {
      * @param {HTMLElement} tile
      */
     _setupTileDrag(tile) {
-        tile.draggable = true;
+        if (!tile.draggable) tile.draggable = true;
         if (this._dragBoundTiles.has(tile)) return;
         this._dragBoundTiles.add(tile);
 

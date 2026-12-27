@@ -20,6 +20,10 @@ class DOMObserver {
         // every new node resets the timer — this caps how long a handler's queue can grow before
         // being forced to flush, so it never has to process a huge backlog in one synchronous burst.
         this.MAX_DEBOUNCE_WAIT = 250;
+        // Class names inside the node being dispatched, collected at most once per node and shared
+        // by all onClass handlers (see getSubtreeClasses)
+        this.subtreeClassesNode = null;
+        this.subtreeClasses = '';
     }
 
     /**
@@ -65,6 +69,8 @@ class DOMObserver {
                                 console.error(`[DOM Observer] Handler error (${handler.name}):`, error);
                             }
                         });
+
+                        this.subtreeClassesNode = null;
                     }
                 }
             });
@@ -78,6 +84,28 @@ class DOMObserver {
         };
 
         startObserver();
+    }
+
+    /**
+     * Get the distinct class attributes of all descendants of a node, joined into one string.
+     *
+     * With 100+ onClass handlers, running querySelectorAll per handler on every inserted subtree
+     * was the main cost of large DOM changes. Most subtrees contain nothing a handler is looking
+     * for, and checking this string rules that out without touching the DOM again.
+     * @param {Element} node
+     * @returns {string}
+     * @private
+     */
+    getSubtreeClasses(node) {
+        if (this.subtreeClassesNode !== node) {
+            const classes = new Set();
+            for (const element of node.querySelectorAll('[class]')) {
+                classes.add(element.getAttribute('class'));
+            }
+            this.subtreeClasses = Array.from(classes).join('\n');
+            this.subtreeClassesNode = node;
+        }
+        return this.subtreeClasses;
     }
 
     /**
@@ -230,10 +258,14 @@ class DOMObserver {
             },
             {
                 ...options,
-                // Skip debounce-queue bookkeeping entirely for nodes that neither match
-                // nor could contain a match (leaf nodes with no children) — see the
-                // dispatch-loop comment in start() for why this matters.
-                shouldQueue: (node) => nodeMatchesClass(node) || node.childElementCount > 0,
+                // Skip nodes that neither match nor contain a match, before any debounce-queue
+                // bookkeeping. Elements added to the subtree later are dispatched on their own.
+                shouldQueue: (node) => {
+                    if (nodeMatchesClass(node)) return true;
+                    if (!(node.childElementCount > 0)) return false;
+                    const subtreeClasses = this.getSubtreeClasses(node);
+                    return classArray.some((targetClass) => subtreeClasses.includes(targetClass));
+                },
             }
         );
     }

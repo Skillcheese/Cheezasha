@@ -9,6 +9,7 @@ import dataManager from '../../core/data-manager.js';
 import webSocketHook from '../../core/websocket.js';
 import { buildPlayerDTO, buildGameDataPayload, applyLoadoutSnapshotToDTO } from '../combat-sim/combat-sim-adapter.js';
 import { runLabyrinthSimulation } from '../combat-sim/combat-sim-runner.js';
+import { coalesce } from './coalesce.js';
 import loadoutSnapshot from './loadout-snapshot.js';
 import { parseChallengeSuccessBonus, parseChallengeDoubleProgressBonus } from '../../utils/equipment-parser.js';
 import { calculateLabyrinthSuccessChance } from '../../utils/labyrinth-success.js';
@@ -27,11 +28,15 @@ const GRID_HIGHLIGHT_CLASS = 'mwi-labyrinth-grid-highlight';
 const GRID_LABEL_CLASS = 'mwi-labyrinth-grid-label';
 const GRID_HIGHLIGHT_CONTROLS_CLASS = 'mwi-labyrinth-highlight-controls';
 const GRID_CELL_ATTR = 'data-mwi-lab-grid-cell';
+const GRID_SELECTOR = '[class*="LabyrinthPanel_roomGrid"]';
 const GRID_YELLOW_BAND = 20; // percentage points below threshold still shown as yellow
 const GRID_COLOR_GREEN = 'rgba(68, 221, 68, 0.85)';
 const GRID_COLOR_YELLOW = 'rgba(240, 173, 78, 0.85)';
 const GRID_COLOR_RED = 'rgba(217, 83, 79, 0.85)';
 const GRID_COLOR_PENDING = 'rgba(150, 150, 170, 0.6)';
+
+// Shown for a combat room whose sim could not be run
+const FAILED_COMBAT_RESULT = Object.freeze({ clearChance: 0, expectedSeconds: Infinity });
 
 class LabyrinthClearRate {
     constructor() {
@@ -40,7 +45,9 @@ class LabyrinthClearRate {
         this.roomData = null;
         this.wsHandler = null;
         this.combatCache = new Map();
-        this.simQueue = [];
+        this.failedSims = new Set(); // Cache keys of failed sims, not retried until inputs change
+        this.combatResultsGeneration = 0; // Bumped whenever the two above are cleared
+        this.simQueue = []; // { cacheKey, monsterHrid, roomLevel, badges, forGrid }
         this.simRunning = false;
         this.recommendations = new Map();
         this.recommendRunning = false;
@@ -64,7 +71,7 @@ class LabyrinthClearRate {
         webSocketHook.on('labyrinth_updated', this.wsHandler);
 
         this.settingHandler = () => {
-            this.combatCache.clear();
+            this.clearCombatResults();
             this.recommendations.clear();
             // A skip threshold edit invalidates any cached room assignment (roomData.recommendedLevel) —
             // without this, injectOverlays keeps showing the pre-edit room level for that skill.
@@ -75,7 +82,7 @@ class LabyrinthClearRate {
         webSocketHook.on('setting_updated', this.settingHandler);
 
         this.loadoutsHandler = () => {
-            this.combatCache.clear();
+            this.clearCombatResults();
             this.recommendations.clear();
             this.injectOverlays();
             this.injectRoomGridHighlights();
@@ -86,13 +93,12 @@ class LabyrinthClearRate {
         this.liveProgressHandler = (data) => this.onLiveProgress(data);
         webSocketHook.on('labyrinth_room_progress', this.liveProgressHandler);
 
-        const unregister = domObserver.onClass(
-            'LabyrinthClearRate',
-            'LabyrinthPanel_skipThreshold',
-            () => this.injectOverlays(),
-            { debounce: true }
-        );
-        this.unregisterHandlers.push(unregister);
+        // One refresh covers all cells, but the observer calls back for each of them
+        const refreshOverlays = coalesce(() => this.injectOverlays());
+        const unregister = domObserver.onClass('LabyrinthClearRate', 'LabyrinthPanel_skipThreshold', refreshOverlays, {
+            debounce: true,
+        });
+        this.unregisterHandlers.push(unregister, refreshOverlays.cancel);
 
         this.gridObserverUnregister = domObserver.onClass(
             'LabyrinthClearRateGrid',
@@ -149,7 +155,7 @@ class LabyrinthClearRate {
         this.clearGridOverlays();
 
         this.roomData = null;
-        this.combatCache.clear();
+        this.clearCombatResults();
         this.simQueue = [];
         this.simRunning = false;
         this.recommendations.clear();
@@ -837,7 +843,18 @@ class LabyrinthClearRate {
     }
 
     getCachedCombatResult(monsterHrid, roomLevel) {
-        return this.combatCache.get(this.buildCombatCacheKey(monsterHrid, roomLevel)) || null;
+        const cacheKey = this.buildCombatCacheKey(monsterHrid, roomLevel);
+        if (this.failedSims.has(cacheKey)) return FAILED_COMBAT_RESULT;
+        return this.combatCache.get(cacheKey) || null;
+    }
+
+    /**
+     * Forget all combat sim results and failures, because their inputs changed
+     */
+    clearCombatResults() {
+        this.combatCache.clear();
+        this.failedSims.clear();
+        this.combatResultsGeneration++;
     }
 
     /**
@@ -846,10 +863,15 @@ class LabyrinthClearRate {
     async computeCombatClear(monsterHrid, roomLevel) {
         const cacheKey = this.buildCombatCacheKey(monsterHrid, roomLevel);
         if (this.combatCache.has(cacheKey)) return this.combatCache.get(cacheKey);
+        if (this.failedSims.has(cacheKey)) return FAILED_COMBAT_RESULT;
 
+        const generation = this.combatResultsGeneration;
         const loadoutId = this.getLabyrinthLoadoutId(monsterHrid);
         const dto = this.buildLabyrinthPlayerDTO(loadoutId);
-        if (!dto) return { clearChance: 0, expectedSeconds: Infinity };
+        if (!dto) {
+            this.failedSims.add(cacheKey);
+            return FAILED_COMBAT_RESULT;
+        }
 
         const gameData = buildGameDataPayload();
         const crateHrids = this.getCrateHrids();
@@ -895,23 +917,45 @@ class LabyrinthClearRate {
             return result;
         } catch (error) {
             console.error('[LabyrinthClearRate] Combat sim failed:', error);
-            return { clearChance: 0, expectedSeconds: Infinity };
+            // A cancelled sim (the sim panel's Stop button ends all sims) says nothing about this
+            // room, and neither does one whose inputs changed meanwhile: leave those to be retried.
+            if (error?.message !== 'Cancelled' && generation === this.combatResultsGeneration) {
+                this.failedSims.add(cacheKey);
+            }
+            return FAILED_COMBAT_RESULT;
         }
     }
 
-    queueCombatSim(monsterHrid, roomLevel, badge, onResult) {
-        this.simQueue.push({ monsterHrid, roomLevel, badge, onResult });
+    /**
+     * Queue a combat sim, joining an already queued one for the same room setup
+     * @param {string} monsterHrid - Monster HRID
+     * @param {number} roomLevel - Room level
+     * @param {Object} target - Where to show the result
+     * @param {Element} [target.badge] - Automation tab badge to update
+     * @param {boolean} [target.forGrid] - Update the matching maze grid cells
+     */
+    queueCombatSim(monsterHrid, roomLevel, { badge = null, forGrid = false }) {
+        const cacheKey = this.buildCombatCacheKey(monsterHrid, roomLevel);
+        let entry = this.simQueue.find((e) => e.cacheKey === cacheKey);
+        if (!entry) {
+            entry = { cacheKey, monsterHrid, roomLevel, badges: [], forGrid: false };
+            this.simQueue.push(entry);
+        }
+        if (badge) entry.badges.push(badge);
+        if (forGrid) entry.forGrid = true;
     }
 
     async processSimQueue() {
         if (this.simRunning) return;
         this.simRunning = true;
         while (this.simQueue.length > 0) {
-            const { monsterHrid, roomLevel, badge, onResult } = this.simQueue.shift();
-            if (badge && !badge.isConnected) continue;
+            const { monsterHrid, roomLevel, badges, forGrid } = this.simQueue.shift();
+            if (!forGrid && !badges.some((badge) => badge.isConnected)) continue;
             const result = await this.computeCombatClear(monsterHrid, roomLevel);
-            if (badge && badge.isConnected) this.updateBadge(badge, result, roomLevel);
-            if (onResult) onResult(result);
+            for (const badge of badges) {
+                if (badge.isConnected) this.updateBadge(badge, result, roomLevel);
+            }
+            if (forGrid) this.updateGridCombatCells(monsterHrid, roomLevel);
         }
         this.simRunning = false;
     }
@@ -980,7 +1024,7 @@ class LabyrinthClearRate {
         if (this.recommendRunning) return;
         this.recommendRunning = true;
         this.recommendations.clear();
-        this.combatCache.clear();
+        this.clearCombatResults();
 
         const rateInput = document.getElementById('mwi-recommend-target-rate');
         const targetPct = rateInput ? parseInt(rateInput.value, 10) : null;
@@ -1289,7 +1333,11 @@ class LabyrinthClearRate {
         if (!cells.length) return;
 
         document.querySelectorAll(`.${BADGE_CLASS}`).forEach((el) => el.remove());
-        this.simQueue = [];
+        // The badges being waited for are gone; sims the maze grid still waits for stay queued
+        const isGridShown = !!document.querySelector(GRID_SELECTOR);
+        this.simQueue = this.simQueue
+            .filter((entry) => entry.forGrid && isGridShown)
+            .map((entry) => ({ ...entry, badges: [] }));
 
         for (const cell of cells) {
             const roomHrid = this.extractRoomHrid(cell);
@@ -1328,7 +1376,7 @@ class LabyrinthClearRate {
                     this.appendBadge(cell, cached, roomLevel);
                 } else {
                     const badge = this.appendPlaceholderBadge(cell);
-                    this.queueCombatSim(roomHrid, roomLevel, badge);
+                    this.queueCombatSim(roomHrid, roomLevel, { badge });
                 }
             }
         }
@@ -1423,37 +1471,16 @@ class LabyrinthClearRate {
             return;
         }
 
-        const grid = document.querySelector('[class*="LabyrinthPanel_roomGrid"]');
+        const grid = document.querySelector(GRID_SELECTOR);
         if (!grid || !this.roomData) return;
 
         this.clearGridOverlays();
 
-        const cells = grid.querySelectorAll('[class*="roomCell"]');
         const threshold = this.getHighlightThreshold();
 
-        cells.forEach((cell) => {
-            const colIdx = Number(cell.getAttribute('data-room-x'));
-            const rowIdx = Number(cell.getAttribute('data-room-y'));
-            if (!Number.isInteger(colIdx) || !Number.isInteger(rowIdx)) return;
-            const room = this.roomData[rowIdx]?.[colIdx];
-            if (!room || room.isCleared) return;
-
+        this.forEachUnclearedGridRoom(grid, (cell, room) => {
             if (room.roomType === '/labyrinth_room_types/combat' && room.monsterHrid) {
-                const cached = this.getCachedCombatResult(room.monsterHrid, room.recommendedLevel);
-                if (cached) {
-                    this.paintGridCell(
-                        cell,
-                        cached.clearChance,
-                        threshold,
-                        this.formatTooltip(cached, room.recommendedLevel),
-                        cached.expectedSeconds
-                    );
-                } else {
-                    this.paintGridCell(cell, null, threshold, 'Simulating combat...');
-                    this.queueCombatSim(room.monsterHrid, room.recommendedLevel, null, () =>
-                        this.injectRoomGridHighlights()
-                    );
-                }
+                this.paintGridCombatCell(cell, room, threshold);
                 return;
             }
 
@@ -1475,10 +1502,65 @@ class LabyrinthClearRate {
     }
 
     /**
+     * Call back for every maze grid cell whose room is not cleared yet
+     * @param {Element} grid - Maze grid element
+     * @param {Function} callback - Called with (cell, room)
+     */
+    forEachUnclearedGridRoom(grid, callback) {
+        grid.querySelectorAll('[class*="roomCell"]').forEach((cell) => {
+            const colIdx = Number(cell.getAttribute('data-room-x'));
+            const rowIdx = Number(cell.getAttribute('data-room-y'));
+            if (!Number.isInteger(colIdx) || !Number.isInteger(rowIdx)) return;
+            const room = this.roomData[rowIdx]?.[colIdx];
+            if (!room || room.isCleared) return;
+            callback(cell, room);
+        });
+    }
+
+    /**
+     * Paint a combat room's cell from its sim result, queueing the sim if there is none yet
+     */
+    paintGridCombatCell(cell, room, threshold) {
+        const { monsterHrid, recommendedLevel } = room;
+        const result = this.getCachedCombatResult(monsterHrid, recommendedLevel);
+
+        if (result === FAILED_COMBAT_RESULT) {
+            this.paintGridCell(cell, null, threshold, 'Combat simulation failed');
+        } else if (result) {
+            const tooltip = this.formatTooltip(result, recommendedLevel);
+            this.paintGridCell(cell, result.clearChance, threshold, tooltip, result.expectedSeconds);
+        } else {
+            this.paintGridCell(cell, null, threshold, 'Simulating combat...');
+            this.queueCombatSim(monsterHrid, recommendedLevel, { forGrid: true });
+        }
+    }
+
+    /**
+     * Repaint only the maze grid cells that a finished combat sim was for
+     */
+    updateGridCombatCells(monsterHrid, roomLevel) {
+        if (!config.getSetting('labyrinthHighlightRooms')) return;
+
+        const grid = document.querySelector(GRID_SELECTOR);
+        if (!grid || !this.roomData) return;
+
+        const threshold = this.getHighlightThreshold();
+        this.forEachUnclearedGridRoom(grid, (cell, room) => {
+            if (
+                room.roomType === '/labyrinth_room_types/combat' &&
+                room.monsterHrid === monsterHrid &&
+                room.recommendedLevel === roomLevel
+            ) {
+                this.paintGridCombatCell(cell, room, threshold);
+            }
+        });
+    }
+
+    /**
      * Inject the "Highlight rooms" checkbox + threshold input above the maze grid.
      */
     injectHighlightControls() {
-        const grid = document.querySelector('[class*="LabyrinthPanel_roomGrid"]');
+        const grid = document.querySelector(GRID_SELECTOR);
         if (!grid) return;
 
         const existing = document.querySelector(`.${GRID_HIGHLIGHT_CONTROLS_CLASS}`);

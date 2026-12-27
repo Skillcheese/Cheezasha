@@ -5,21 +5,33 @@
  */
 
 import dungeonTracker from './dungeon-tracker.js';
+import dungeonTrackerStorage from './dungeon-tracker-storage.js';
 import dungeonTrackerChatAnnotations from './dungeon-tracker-chat-annotations.js';
 import dungeonTrackerUIState from './dungeon-tracker-ui-state.js';
 import DungeonTrackerUIChart from './dungeon-tracker-ui-chart.js';
 import DungeonTrackerUIHistory from './dungeon-tracker-ui-history.js';
 import DungeonTrackerUIInteractions from './dungeon-tracker-ui-interactions.js';
 import dataManager from '../../core/data-manager.js';
-import storage from '../../core/storage.js';
 import config from '../../core/config.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { registerFloatingPanel, unregisterFloatingPanel } from '../../utils/panel-z-index.js';
+
+/**
+ * Set an element's text, leaving the DOM alone when it already matches
+ * @param {HTMLElement|null} element - Element to update
+ * @param {string} text - New text
+ */
+function setText(element, text) {
+    if (element && element.textContent !== text) {
+        element.textContent = text;
+    }
+}
 
 class DungeonTrackerUI {
     constructor() {
         this.container = null;
         this.updateInterval = null;
+        this.runStats = null; // Last result of getRunStats()
         this.isInitialized = false; // Guard against multiple initializations
         this.timerRegistry = createTimerRegistry();
 
@@ -410,32 +422,32 @@ class DungeonTrackerUI {
         const dungeonName = this.container.querySelector('#mwi-dt-dungeon-name');
         if (dungeonName) {
             if (run.dungeonName && run.tier !== null) {
-                dungeonName.textContent = `${run.dungeonName} (T${run.tier})`;
+                setText(dungeonName, `${run.dungeonName} (T${run.tier})`);
             } else {
-                dungeonName.textContent = 'Dungeon Loading...';
+                setText(dungeonName, 'Dungeon Loading...');
             }
         }
 
         // Update wave counter
         const waveCounter = this.container.querySelector('#mwi-dt-wave-counter');
         if (waveCounter && run.maxWaves) {
-            waveCounter.textContent = `Wave ${run.currentWave}/${run.maxWaves}`;
+            setText(waveCounter, `Wave ${run.currentWave}/${run.maxWaves}`);
         }
 
         // Update current elapsed time
         const currentTime = this.container.querySelector('#mwi-dt-current-time');
         if (currentTime && run.totalElapsed !== undefined) {
-            currentTime.textContent = this.formatTime(run.totalElapsed);
+            setText(currentTime, this.formatTime(run.totalElapsed));
         }
 
         // Update time label based on hibernation detection
         const timeLabel = this.container.querySelector('#mwi-dt-time-label');
         if (timeLabel) {
             if (run.hibernationDetected) {
-                timeLabel.textContent = 'Chat: ';
+                setText(timeLabel, 'Chat: ');
                 timeLabel.title = 'Using party chat timestamps (computer sleep detected)';
             } else {
-                timeLabel.textContent = 'Elapsed: ';
+                setText(timeLabel, 'Elapsed: ');
                 timeLabel.title = 'Time since dungeon started';
             }
         }
@@ -446,47 +458,14 @@ class DungeonTrackerUI {
         if (progressBar && progressText && run.maxWaves) {
             const percent = Math.round((run.currentWave / run.maxWaves) * 100);
             progressBar.style.width = `${percent}%`;
-            progressText.textContent = `${percent}%`;
+            setText(progressText, `${percent}%`);
         }
 
         // Fetch run statistics - respect ALL filters to match chart exactly
-        let stats, runHistory, lastRunTime;
+        const allRuns = await dungeonTrackerStorage.getRunsSnapshot();
+        if (!this.container) return; // Cleaned up while waiting
 
-        // Get all runs and apply filters (EXACT SAME LOGIC as chart)
-        const allRuns = await storage.getJSON('allRuns', 'unifiedRuns', []);
-        runHistory = allRuns;
-
-        // Apply dungeon filter
-        if (this.state.filterDungeon !== 'all') {
-            runHistory = runHistory.filter((r) => r.dungeonName === this.state.filterDungeon);
-        }
-
-        // Apply team filter
-        if (this.state.filterTeam !== 'all') {
-            runHistory = runHistory.filter((r) => r.teamKey === this.state.filterTeam);
-        }
-
-        // Calculate stats from filtered runs
-        if (runHistory.length > 0) {
-            // Sort by timestamp (descending for most recent first)
-            runHistory.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-
-            const durations = runHistory.map((r) => r.duration || r.totalTime || 0);
-            const total = durations.reduce((sum, d) => sum + d, 0);
-
-            stats = {
-                totalRuns: runHistory.length,
-                avgTime: Math.floor(total / runHistory.length),
-                fastestTime: Math.min(...durations),
-                slowestTime: Math.max(...durations),
-            };
-
-            lastRunTime = durations[0]; // First run after sorting (most recent)
-        } else {
-            // No runs match filters
-            stats = { totalRuns: 0, avgTime: 0, fastestTime: 0, slowestTime: 0 };
-            lastRunTime = 0;
-        }
+        const { stats, lastRunTime } = this.getRunStats(allRuns);
 
         // Get character name from dataManager
         let characterName = dataManager.characterData?.character?.name;
@@ -505,59 +484,91 @@ class DungeonTrackerUI {
 
         // Update character name in Keys section
         const characterNameElement = this.container.querySelector('#mwi-dt-character-name');
-        if (characterNameElement) {
-            characterNameElement.textContent = characterName;
-        }
+        setText(characterNameElement, characterName);
 
         // Update header stats (always visible)
         const headerLast = this.container.querySelector('#mwi-dt-header-last');
-        if (headerLast) {
-            headerLast.textContent = lastRunTime > 0 ? this.formatTime(lastRunTime) : '--:--';
-        }
+        setText(headerLast, lastRunTime > 0 ? this.formatTime(lastRunTime) : '--:--');
 
         const headerAvg = this.container.querySelector('#mwi-dt-header-avg');
-        if (headerAvg) {
-            headerAvg.textContent = stats.avgTime > 0 ? this.formatTime(stats.avgTime) : '--:--';
-        }
+        setText(headerAvg, stats.avgTime > 0 ? this.formatTime(stats.avgTime) : '--:--');
 
         const headerRuns = this.container.querySelector('#mwi-dt-header-runs');
-        if (headerRuns) {
-            headerRuns.textContent = stats.totalRuns.toString();
-        }
+        setText(headerRuns, stats.totalRuns.toString());
 
         // Update header keys (always visible) - show current key count from current run
         const headerKeys = this.container.querySelector('#mwi-dt-header-keys');
         if (headerKeys) {
             const currentKeys = (run.keyCountsMap && run.keyCountsMap[characterName]) || 0;
-            headerKeys.textContent = currentKeys.toLocaleString();
+            setText(headerKeys, currentKeys.toLocaleString());
         }
 
         // Update run-level stats in content area (2x2 grid)
         const avgTime = this.container.querySelector('#mwi-dt-avg-time');
-        if (avgTime) {
-            avgTime.textContent = stats.avgTime > 0 ? this.formatTime(stats.avgTime) : '--:--';
-        }
+        setText(avgTime, stats.avgTime > 0 ? this.formatTime(stats.avgTime) : '--:--');
 
         const lastTime = this.container.querySelector('#mwi-dt-last-time');
-        if (lastTime) {
-            lastTime.textContent = lastRunTime > 0 ? this.formatTime(lastRunTime) : '--:--';
-        }
+        setText(lastTime, lastRunTime > 0 ? this.formatTime(lastRunTime) : '--:--');
 
         const fastestTime = this.container.querySelector('#mwi-dt-fastest-time');
-        if (fastestTime) {
-            fastestTime.textContent = stats.fastestTime > 0 ? this.formatTime(stats.fastestTime) : '--:--';
-        }
+        setText(fastestTime, stats.fastestTime > 0 ? this.formatTime(stats.fastestTime) : '--:--');
 
         const slowestTime = this.container.querySelector('#mwi-dt-slowest-time');
-        if (slowestTime) {
-            slowestTime.textContent = stats.slowestTime > 0 ? this.formatTime(stats.slowestTime) : '--:--';
-        }
+        setText(slowestTime, stats.slowestTime > 0 ? this.formatTime(stats.slowestTime) : '--:--');
 
         // Update Keys section with party member key counts
         this.updateKeysDisplay(run.keyCountsMap || {}, characterName);
 
         // Update run history list
         await this.updateRunHistory();
+    }
+
+    /**
+     * Get run stats for the current filters, recalculated only when the runs or filters change
+     * @param {Array} allRuns - Runs from dungeonTrackerStorage.getRunsSnapshot()
+     * @returns {{stats: Object, lastRunTime: number}} Stats and duration of the most recent run
+     */
+    getRunStats(allRuns) {
+        const { filterDungeon, filterTeam } = this.state;
+        const cached = this.runStats;
+        if (cached?.runs === allRuns && cached.filterDungeon === filterDungeon && cached.filterTeam === filterTeam) {
+            return cached;
+        }
+
+        // EXACT SAME FILTERS as chart
+        const runHistory = allRuns.filter(
+            (r) =>
+                (filterDungeon === 'all' || r.dungeonName === filterDungeon) &&
+                (filterTeam === 'all' || r.teamKey === filterTeam)
+        );
+
+        let stats = { totalRuns: 0, avgTime: 0, fastestTime: 0, slowestTime: 0 };
+        let lastRunTime = 0;
+
+        if (runHistory.length > 0) {
+            const durations = runHistory.map((r) => r.duration || r.totalTime || 0);
+            const total = durations.reduce((sum, d) => sum + d, 0);
+
+            stats = {
+                totalRuns: runHistory.length,
+                avgTime: Math.floor(total / runHistory.length),
+                fastestTime: Math.min(...durations),
+                slowestTime: Math.max(...durations),
+            };
+
+            let latestTimestamp = -Infinity;
+            lastRunTime = durations[0];
+            runHistory.forEach((run, i) => {
+                const timestamp = new Date(run.timestamp).getTime();
+                if (timestamp > latestTimestamp) {
+                    latestTimestamp = timestamp;
+                    lastRunTime = durations[i];
+                }
+            });
+        }
+
+        this.runStats = { runs: allRuns, filterDungeon, filterTeam, stats, lastRunTime };
+        return this.runStats;
     }
 
     /**
@@ -569,13 +580,16 @@ class DungeonTrackerUI {
         // Update self key count in header
         const selfKeyCount = keyCountsMap[characterName] || 0;
         const selfKeysElement = this.container.querySelector('#mwi-dt-self-keys');
-        if (selfKeysElement) {
-            selfKeysElement.textContent = selfKeyCount.toString();
-        }
+        setText(selfKeysElement, selfKeyCount.toString());
 
         // Update expanded keys list
         const keysList = this.container.querySelector('#mwi-dt-keys-list');
         if (!keysList) return;
+
+        // Skip the rebuild while the counts are unchanged
+        const signature = JSON.stringify([characterName, keyCountsMap]);
+        if (keysList.dataset.signature === signature) return;
+        keysList.dataset.signature = signature;
 
         // Clear existing content
         keysList.innerHTML = '';
@@ -625,6 +639,7 @@ class DungeonTrackerUI {
      * Update run history display
      */
     async updateRunHistory() {
+        if (!this.history || !this.container) return; // Cleaned up
         await this.history.update(this.container);
     }
 
@@ -666,6 +681,9 @@ class DungeonTrackerUI {
 
         // Update every second
         this.updateInterval = setInterval(() => {
+            // Hidden panel: show() is always followed by an update
+            if (this.container?.style.display === 'none') return;
+
             const currentRun = dungeonTracker.getCurrentRun();
             if (currentRun) {
                 this.update(currentRun);
@@ -719,6 +737,7 @@ class DungeonTrackerUI {
 
         // Clear instance reference
         this.container = null;
+        this.runStats = null;
 
         // Clean up module references
         if (this.chart) {

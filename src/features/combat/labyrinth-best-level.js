@@ -6,6 +6,7 @@
 import domObserver from '../../core/dom-observer.js';
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
+import { coalesce } from './coalesce.js';
 import labyrinthTracker from './labyrinth-tracker.js';
 
 class LabyrinthBestLevel {
@@ -39,13 +40,15 @@ class LabyrinthBestLevel {
         this.unregisterHandlers.push(unregister);
 
         // Watch for skip threshold cells to appear and inject badges
+        // (one refresh covers all cells, but the observer calls back for each of them)
+        const refreshBadges = coalesce(() => this.refreshAll());
         const unregisterSkip = domObserver.onClass(
             'LabyrinthBestLevel_skipThreshold',
             'LabyrinthPanel_skipThreshold',
-            () => this.refreshAll(),
+            refreshBadges,
             { debounce: true }
         );
-        this.unregisterHandlers.push(unregisterSkip);
+        this.unregisterHandlers.push(unregisterSkip, refreshBadges.cancel);
 
         // Catch cells that were already in the DOM before observers registered
         this.catchupTimer = setTimeout(() => this.refreshAll(), 500);
