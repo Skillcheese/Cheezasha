@@ -334,6 +334,43 @@ describe('abilities', () => {
         expect(player.combatDetails.totalFireResistance).toBeCloseTo(armorBefore + 0.2 * dealt);
     });
 
+    it('hits every living enemy with an area ability', () => {
+        const player = makePlayer({ abilities: ['/abilities/nova'] });
+        const { sim } = makeFight(player);
+        sim.enemies = [0, 1, 2, 3].map(() => new Monster('/monsters/dummy'));
+        sim.enemies.forEach((enemy) => enemy.reset(0));
+        sim.enemies[1].combatDetails.currentHitpoints = 0;
+        sim.enemies.forEach((enemy) => sim.simResult.updateTimeSpentAlive(enemy.hrid, true, 0));
+        const before = sim.enemies.map((enemy) => enemy.combatDetails.currentHitpoints);
+        vi.spyOn(Math, 'random').mockReturnValue(0.1);
+
+        sim.processAbilityDamageEffect(player, player.abilities[0], player.abilities[0].abilityEffects[0]);
+
+        const wasHit = sim.enemies.map((enemy, i) => enemy.combatDetails.currentHitpoints < before[i]);
+        expect(wasHit).toEqual([true, false, true, true]);
+    });
+
+    it('replaces a promoted pawn in the fight', () => {
+        const { sim, monster: pawn } = makeFight(makePlayer(), '/monsters/enchanted_pawn');
+        const other = new Monster('/monsters/dummy');
+        other.reset(0);
+        sim.enemies = [other, pawn];
+        sim.enemies.forEach((enemy) => sim.simResult.updateTimeSpentAlive(enemy.hrid, true, 0));
+        sim.simulationTime = 20e9;
+
+        sim.tryUseAbility(pawn, pawn.abilities[0]);
+
+        const [first, promoted] = sim.enemies;
+        expect(sim.enemies).toHaveLength(2);
+        expect(first).toBe(other);
+        expect(promoted.hrid).toMatch(/enchanted_(rook|knight|bishop)/);
+        expect(promoted.combatDetails.currentHitpoints).toBe(promoted.combatDetails.maxHitpoints);
+        expect(promoted.combatDetails.maxHitpoints).toBeGreaterThan(0);
+        const aliveNames = sim.simResult.timeSpentAlive.filter((entry) => entry.alive).map((entry) => entry.name);
+        expect(aliveNames).toEqual(['/monsters/dummy', promoted.hrid]);
+        expect(sim.eventQueue.getByTypeAndSource('autoAttack', promoted)).toBeTruthy();
+    });
+
     it('Shield Bash gives no buff on a miss', () => {
         const player = makePlayer({ abilities: ['/abilities/shield_bash'] });
         const { sim } = makeFight(player);

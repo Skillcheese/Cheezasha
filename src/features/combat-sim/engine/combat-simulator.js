@@ -1546,19 +1546,20 @@ class CombatSimulator {
                     }
                 }
             } else {
-                this._scratchAliveC.length = 0;
+                // Kept apart from `targets`: each pass of the loop refills it from the full list
+                const remainingTargets = this._scratchAliveC;
+                remainingTargets.length = 0;
                 for (let i = 0; i < targets.length; i++) {
                     const unit = targets[i];
                     if (unit && !avoidTarget.includes(unit.hrid) && unit.combatDetails.currentHitpoints > 0) {
-                        this._scratchAliveC.push(unit);
+                        remainingTargets.push(unit);
                     }
                 }
-                targets = this._scratchAliveC;
-                if (!source.isPlayer && targets.length > 0 && abilityEffect.targetType === 'enemy') {
-                    target = this._pickThreatTarget(targets);
+                if (!source.isPlayer && remainingTargets.length > 0 && abilityEffect.targetType === 'enemy') {
+                    target = this._pickThreatTarget(remainingTargets);
                     avoidTarget.push(target.hrid);
                 }
-                if (targets.length <= 0) {
+                if (remainingTargets.length <= 0) {
                     break;
                 }
 
@@ -1827,10 +1828,20 @@ class CombatSimulator {
         }
     }
 
+    /**
+     * Replace a monster with a random promoted one, at full health.
+     * @returns {Monster} The promoted monster
+     */
     processAbilityPromoteEffect(source, _ability, _abilityEffect) {
         const promotionHrids = ['/monsters/enchanted_rook', '/monsters/enchanted_knight', '/monsters/enchanted_bishop'];
         const randomPromotionIndex = Math.floor(Math.random() * promotionHrids.length);
-        return new Monster(promotionHrids[randomPromotionIndex], source.difficultyTier);
+        const promoted = new Monster(promotionHrids[randomPromotionIndex], source.difficultyTier, source.roomLevel);
+        promoted.reset(this.simulationTime);
+
+        this.enemies = this.enemies.map((enemy) => (enemy === source ? promoted : enemy));
+        this.simResult.updateTimeSpentAlive(source.hrid, false, this.simulationTime);
+        this.simResult.updateTimeSpentAlive(promoted.hrid, true, this.simulationTime);
+        return promoted;
     }
 
     processAbilitySpendHpEffect(source, ability, abilityEffect) {
