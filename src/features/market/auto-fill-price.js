@@ -5,6 +5,7 @@
 
 import config from '../../core/config.js';
 import domObserver from '../../core/dom-observer.js';
+import { findPriceButton } from '../../utils/market-modal.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 
 class AutoFillPrice {
@@ -113,41 +114,20 @@ class AutoFillPrice {
      * @param {boolean} isSellOrder - True if sell order
      */
     adjustPrice(modal, isBuyOrder, isSellOrder) {
-        // Find the price input container
-        const inputContainer = modal.querySelector(
-            'div[class*="MarketplacePanel_inputContainer"] div[class*="MarketplacePanel_priceInputs"]'
-        );
-        if (!inputContainer) {
-            return;
-        }
-
-        // Find the increment/decrement buttons
-        const buttonContainers = inputContainer.querySelectorAll('div[class*="MarketplacePanel_buttonContainer"]');
-
-        if (buttonContainers.length < 3) {
-            return;
-        }
-
         if (isBuyOrder) {
             const buyStrategy = config.getSettingValue('market_autoFillBuyStrategy', 'outbid');
 
             if (buyStrategy === 'outbid') {
-                // Click the 3rd button container's button (increment)
-                const button = buttonContainers[2].querySelector('div button');
-                if (button) button.click();
+                findPriceButton(modal, '+')?.click();
             } else if (buyStrategy === 'undercut') {
-                // Click the 2nd button container's button (decrement)
-                const button = buttonContainers[1].querySelector('div button');
-                if (button) button.click();
+                findPriceButton(modal, '-')?.click();
             }
             // If 'match', do nothing (use best buy price as-is)
         } else if (isSellOrder) {
             const sellStrategy = config.getSettingValue('market_autoFillSellStrategy', 'match');
 
             if (sellStrategy === 'undercut') {
-                // Click the 2nd button container's button (decrement)
-                const button = buttonContainers[1].querySelector('div button');
-                if (button) button.click();
+                findPriceButton(modal, '-')?.click();
             }
             // If 'match', do nothing (use best sell price as-is)
         }
