@@ -1,11 +1,11 @@
 /**
  * Cheezasha Market Library
  * Market, inventory, and economy features
- * Version: 3.24.1
+ * Version: 3.24.2
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (config, dataManager, domObserver, marketAPI, houseEfficiency_js, efficiency_js, bonusRevenueCalculator_js, enhancementCalculator_js, formatters_js, marketData_js, teaParser_js, profitConstants_js, profitHelpers_js, buffParser_js, equipmentParser_js, actionCalculator_js, tokenValuation_js, enhancementConfig_js, dom, materialCalculator_js, timerRegistry_js, storage, cleanupRegistry_js, domObserverHelpers_js, enhancementMultipliers_js, reactInput_js, webSocketHook, abilityCostCalculator_js, houseCostCalculator_js) {
+(function (config, dataManager, domObserver, marketAPI, houseEfficiency_js, efficiency_js, bonusRevenueCalculator_js, enhancementCalculator_js, formatters_js, marketData_js, teaParser_js, profitConstants_js, profitHelpers_js, buffParser_js, equipmentParser_js, actionCalculator_js, tokenValuation_js, enhancementConfig_js, dom, materialCalculator_js, reactInput_js, timerRegistry_js, storage, cleanupRegistry_js, domObserverHelpers_js, enhancementMultipliers_js, webSocketHook, abilityCostCalculator_js, houseCostCalculator_js) {
     'use strict';
 
     function _interopNamespaceDefault(e) {
@@ -6839,6 +6839,102 @@ self.onmessage = function (e) {
     const marketSort = new MarketSort();
 
     /**
+     * Market Modal Utility
+     * Shared helpers for reading and filling the game's marketplace listing modals
+     */
+
+
+    const PRICE_ROW_SELECTOR = 'div[class*="MarketplacePanel_priceInputs"]';
+    const QUANTITY_ROW_SELECTOR = 'div[class*="MarketplacePanel_quantityInputs"]';
+    const RENDER_DELAY_MS = 80;
+
+    /**
+     * Find a button by exact text within a container.
+     * @param {HTMLElement|null} container
+     * @param {string} text
+     * @returns {HTMLButtonElement|null}
+     */
+    function findButton(container, text) {
+        if (!container) return null;
+        return Array.from(container.querySelectorAll('button')).find((btn) => btn.textContent.trim() === text) || null;
+    }
+
+    /**
+     * Find a button in the price row (e.g. '-', '+', or 'Min' when the item has a tradable range).
+     * @param {HTMLElement} modal
+     * @param {string} text
+     * @returns {HTMLButtonElement|null}
+     */
+    function findPriceButton(modal, text) {
+        return findButton(modal.querySelector(PRICE_ROW_SELECTOR), text);
+    }
+
+    /**
+     * Find a button in the quantity row (e.g. '1', 'Max', 'All').
+     * @param {HTMLElement} modal
+     * @param {string} text
+     * @returns {HTMLButtonElement|null}
+     */
+    function findQuantityButton(modal, text) {
+        return findButton(modal.querySelector(QUANTITY_ROW_SELECTOR), text);
+    }
+
+    /**
+     * Read the quantity currently entered in the modal.
+     * @param {HTMLElement} modal
+     * @returns {number} Quantity, or 0 if it can't be read
+     */
+    function readQuantity(modal) {
+        const value = modal.querySelector(`${QUANTITY_ROW_SELECTOR} input`)?.value || '';
+        return parseInt(value.replace(/\D/g, ''), 10) || 0;
+    }
+
+    /**
+     * Find the highest price at which a quantity sells completely into existing buy orders.
+     * If the buy orders can't cover the quantity, returns the lowest one.
+     * @param {Array<{price: number, quantity: number}>|null|undefined} bids - Buy orders, best price first
+     * @param {number} quantity
+     * @returns {number|null} Price, or null if there are no buy orders
+     */
+    function getInstantSellPrice(bids, quantity) {
+        let covered = 0;
+        let price = null;
+        for (const bid of bids || []) {
+            price = bid.price;
+            covered += bid.quantity;
+            if (covered >= quantity) break;
+        }
+        return price;
+    }
+
+    /**
+     * Type an exact price into the modal. The price is plain text until clicked, which swaps in an
+     * input that is committed with Enter.
+     * @param {HTMLElement} modal
+     * @param {number} price
+     * @param {(ms: number) => Promise<void>} wait - Delay function, so callers can use their timer registry
+     * @returns {Promise<boolean>} True if the modal now shows the price
+     */
+    async function setListingPrice(modal, price, wait) {
+        const priceRow = modal.querySelector(PRICE_ROW_SELECTOR);
+        if (!priceRow) return false;
+
+        priceRow.querySelector('[class*="MarketplacePanel_priceDisplay"]')?.click();
+        await wait(RENDER_DELAY_MS);
+
+        const input = priceRow.querySelector('input');
+        if (!input) return false;
+
+        reactInput_js.setReactInputValue(input, String(price), { focus: false });
+        await wait(RENDER_DELAY_MS);
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await wait(RENDER_DELAY_MS);
+
+        const shown = priceRow.querySelector('[class*="MarketplacePanel_priceDisplay"]')?.textContent || '';
+        return parseInt(shown.replace(/\D/g, ''), 10) === price;
+    }
+
+    /**
      * Auto-Fill Market Price
      * Automatically fills marketplace order forms with optimal competitive pricing
      */
@@ -6950,41 +7046,20 @@ self.onmessage = function (e) {
          * @param {boolean} isSellOrder - True if sell order
          */
         adjustPrice(modal, isBuyOrder, isSellOrder) {
-            // Find the price input container
-            const inputContainer = modal.querySelector(
-                'div[class*="MarketplacePanel_inputContainer"] div[class*="MarketplacePanel_priceInputs"]'
-            );
-            if (!inputContainer) {
-                return;
-            }
-
-            // Find the increment/decrement buttons
-            const buttonContainers = inputContainer.querySelectorAll('div[class*="MarketplacePanel_buttonContainer"]');
-
-            if (buttonContainers.length < 3) {
-                return;
-            }
-
             if (isBuyOrder) {
                 const buyStrategy = config.getSettingValue('market_autoFillBuyStrategy', 'outbid');
 
                 if (buyStrategy === 'outbid') {
-                    // Click the 3rd button container's button (increment)
-                    const button = buttonContainers[2].querySelector('div button');
-                    if (button) button.click();
+                    findPriceButton(modal, '+')?.click();
                 } else if (buyStrategy === 'undercut') {
-                    // Click the 2nd button container's button (decrement)
-                    const button = buttonContainers[1].querySelector('div button');
-                    if (button) button.click();
+                    findPriceButton(modal, '-')?.click();
                 }
                 // If 'match', do nothing (use best buy price as-is)
             } else if (isSellOrder) {
                 const sellStrategy = config.getSettingValue('market_autoFillSellStrategy', 'match');
 
                 if (sellStrategy === 'undercut') {
-                    // Click the 2nd button container's button (decrement)
-                    const button = buttonContainers[1].querySelector('div button');
-                    if (button) button.click();
+                    findPriceButton(modal, '-')?.click();
                 }
                 // If 'match', do nothing (use best sell price as-is)
             }
@@ -16180,7 +16255,8 @@ self.onmessage = function (e) {
     /**
      * Quick Sell Listing
      * Ctrl+Shift+LeftClick an inventory item to open its marketplace page, open a new sell listing,
-     * and click Min price and Max quantity. The listing is left open for the user to post.
+     * and fill in the Max quantity at a price that sells right away. The listing is left open for the
+     * user to post.
      */
 
 
@@ -16188,13 +16264,15 @@ self.onmessage = function (e) {
     const NAVIGATION_DELAY_MS = 300;
     const MODAL_POLL_MS = 50;
     const MODAL_TIMEOUT_MS = 3000;
-    // Lets auto-fill-price and auto-click-max finish first, so they can't overwrite Min/Max
+    // Lets auto-fill-price and auto-click-max finish first, so they can't overwrite the price or quantity
     const MODAL_SETTLE_MS = 300;
     const INPUT_UPDATE_MS = 80;
 
     const timerRegistry = timerRegistry_js.createTimerRegistry();
 
     let clickHandler = null;
+    let orderBookHandler = null;
+    let latestOrderBooks = null;
     let isRunning = false;
     let isActive = false;
 
@@ -16240,18 +16318,35 @@ self.onmessage = function (e) {
     }
 
     /**
-     * Find a button by exact text within a container.
-     * @param {HTMLElement|null} container
-     * @param {string} text
-     * @returns {HTMLButtonElement|null}
+     * Set the price so the whole quantity sells right away.
+     * Items with a tradable range have a Min button. Others have no price floor except vendor value, so
+     * use the buy orders instead: anything they don't cover would otherwise stay listed at that floor.
+     * @param {HTMLElement} modal
+     * @param {string} itemHrid
+     * @param {number} enhancementLevel
+     * @returns {Promise<void>}
      */
-    function findButton(container, text) {
-        if (!container) return null;
-        return Array.from(container.querySelectorAll('button')).find((btn) => btn.textContent.trim() === text) || null;
+    async function setSellPrice(modal, itemHrid, enhancementLevel) {
+        const minButton = findPriceButton(modal, 'Min');
+        if (minButton && !minButton.disabled) {
+            minButton.click();
+            return;
+        }
+
+        if (latestOrderBooks?.itemHrid !== itemHrid) throw new Error(`No order book received for ${itemHrid}`);
+
+        const bids = latestOrderBooks.orderBooks?.[enhancementLevel]?.bids;
+        const price = getInstantSellPrice(bids, readQuantity(modal));
+        if (price === null) {
+            console.warn(`[QuickSellListing] No buy orders for ${itemHrid}, keeping the default price`);
+            return;
+        }
+
+        if (!(await setListingPrice(modal, price, wait))) throw new Error(`Could not set price to ${price}`);
     }
 
     /**
-     * Open the sell listing and set Min price and Max quantity, leaving it open for the user to post.
+     * Open the sell listing and set the price and Max quantity, leaving it open for the user to post.
      * @param {string} itemHrid
      * @param {number} enhancementLevel
      * @returns {Promise<void>}
@@ -16271,14 +16366,12 @@ self.onmessage = function (e) {
 
             if (!modalShowsItem(modal, itemHrid)) throw new Error(`Modal is not showing ${itemHrid}`);
 
-            const minButton = findButton(modal.querySelector('div[class*="MarketplacePanel_priceInputs"]'), 'Min');
-            const maxButton = findButton(modal.querySelector('div[class*="MarketplacePanel_quantityInputs"]'), 'Max');
-            if (!minButton || minButton.disabled) throw new Error('Min button unavailable');
+            const maxButton = findQuantityButton(modal, 'Max');
             if (!maxButton || maxButton.disabled) throw new Error('Max button unavailable');
 
-            minButton.click();
-            await wait(INPUT_UPDATE_MS);
             maxButton.click();
+            await wait(INPUT_UPDATE_MS);
+            await setSellPrice(modal, itemHrid, enhancementLevel);
         } catch (error) {
             console.error('[QuickSellListing] Could not prepare listing:', error);
         } finally {
@@ -16317,6 +16410,11 @@ self.onmessage = function (e) {
         if (isActive) return;
         if (!config.getSetting(SETTING_KEY)) return;
 
+        orderBookHandler = (data) => {
+            if (data.marketItemOrderBooks) latestOrderBooks = data.marketItemOrderBooks;
+        };
+        dataManager.on('market_item_order_books_updated', orderBookHandler);
+
         clickHandler = handleClick;
         document.addEventListener('click', clickHandler, true);
         isActive = true;
@@ -16327,6 +16425,11 @@ self.onmessage = function (e) {
             document.removeEventListener('click', clickHandler, true);
             clickHandler = null;
         }
+        if (orderBookHandler) {
+            dataManager.off('market_item_order_books_updated', orderBookHandler);
+            orderBookHandler = null;
+        }
+        latestOrderBooks = null;
         timerRegistry.clearAll();
         isRunning = false;
         isActive = false;
@@ -30828,4 +30931,4 @@ self.onmessage = function (e) {
 
     console.log('[Cheezasha] Market library loaded');
 
-})(Cheezasha.Core.config, Cheezasha.Core.dataManager, Cheezasha.Core.domObserver, Cheezasha.Core.marketAPI, Cheezasha.Utils.houseEfficiency, Cheezasha.Utils.efficiency, Cheezasha.Utils.bonusRevenueCalculator, Cheezasha.Utils.enhancementCalculator, Cheezasha.Utils.formatters, Cheezasha.Utils.marketData, Cheezasha.Utils.teaParser, Cheezasha.Utils.profitConstants, Cheezasha.Utils.profitHelpers, Cheezasha.Utils.buffParser, Cheezasha.Utils.equipmentParser, Cheezasha.Utils.actionCalculator, Cheezasha.Utils.tokenValuation, Cheezasha.Utils.enhancementConfig, Cheezasha.Utils.dom, Cheezasha.Utils.materialCalculator, Cheezasha.Utils.timerRegistry, Cheezasha.Core.storage, Cheezasha.Utils.cleanupRegistry, Cheezasha.Utils.domObserverHelpers, Cheezasha.Utils.enhancementMultipliers, Cheezasha.Utils.reactInput, Cheezasha.Core.webSocketHook, Cheezasha.Utils.abilityCalc, Cheezasha.Utils.houseCostCalculator);
+})(Cheezasha.Core.config, Cheezasha.Core.dataManager, Cheezasha.Core.domObserver, Cheezasha.Core.marketAPI, Cheezasha.Utils.houseEfficiency, Cheezasha.Utils.efficiency, Cheezasha.Utils.bonusRevenueCalculator, Cheezasha.Utils.enhancementCalculator, Cheezasha.Utils.formatters, Cheezasha.Utils.marketData, Cheezasha.Utils.teaParser, Cheezasha.Utils.profitConstants, Cheezasha.Utils.profitHelpers, Cheezasha.Utils.buffParser, Cheezasha.Utils.equipmentParser, Cheezasha.Utils.actionCalculator, Cheezasha.Utils.tokenValuation, Cheezasha.Utils.enhancementConfig, Cheezasha.Utils.dom, Cheezasha.Utils.materialCalculator, Cheezasha.Utils.reactInput, Cheezasha.Utils.timerRegistry, Cheezasha.Core.storage, Cheezasha.Utils.cleanupRegistry, Cheezasha.Utils.domObserverHelpers, Cheezasha.Utils.enhancementMultipliers, Cheezasha.Core.webSocketHook, Cheezasha.Utils.abilityCalc, Cheezasha.Utils.houseCostCalculator);

@@ -1,7 +1,7 @@
 /**
  * Cheezasha Core Library
  * Core infrastructure and API clients
- * Version: 3.24.1
+ * Version: 3.24.2
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1707,7 +1707,7 @@
                     label: 'Quick Sell Listing (Ctrl+Shift+LeftClick inventory items)',
                     type: 'checkbox',
                     default: true,
-                    help: 'Ctrl+Shift+LeftClick an inventory item to open a new sell listing with the Min price and Max quantity filled in. The listing is not posted until you confirm it.',
+                    help: 'Ctrl+Shift+LeftClick an inventory item to open a new sell listing with the Max quantity, priced to sell right away to existing buy orders. The listing is not posted until you confirm it.',
                 },
                 networkAlert: {
                     id: 'networkAlert',
