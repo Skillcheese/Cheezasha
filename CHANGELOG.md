@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.24.1](https://github.com/Skillcheese/Cheezasha/compare/v3.24.0...v3.24.1) (2026-12-27)
+
+### Bug Fixes
+
+- use the skill's saved loadout for quick input times and max ([977b7b7](https://github.com/Skillcheese/Cheezasha/commit/977b7b7f3a99c302c0d1a7498c7ac379bbd78bde))
+
 ## [3.24.0](https://github.com/Skillcheese/Cheezasha/compare/v3.23.1...v3.24.0) (2026-12-26)
 
 ### Features
