@@ -17,6 +17,7 @@ import storage from '../../core/storage.js';
 import config from '../../core/config.js';
 import domObserver from '../../core/dom-observer.js';
 import { calculateActionStats } from '../../utils/action-calculator.js';
+import { resolveActionContext } from '../../utils/action-context.js';
 import { parseEquipmentSpeedBonuses, debugEquipmentSpeedBonuses } from '../../utils/equipment-parser.js';
 import { parseArtisanBonus, getDrinkConcentration } from '../../utils/tea-parser.js';
 import { formatPercentage, timeReadable, formatWithSeparator, formatKMB } from '../../utils/formatters.js';
@@ -392,8 +393,8 @@ class QuickInputButtons {
                 return;
             }
 
-            // Get equipment details for display
-            const equipment = dataManager.getEquipment();
+            // Get equipment details for display (saved loadout for this skill, else equipped gear)
+            const { equipment } = resolveActionContext(actionDetails.type);
             const itemDetailMap = gameData.itemDetailMap || {};
 
             // Calculate speed breakdown
@@ -491,8 +492,8 @@ class QuickInputButtons {
                         `${displayTimeAfterEquipment.toFixed(2)}s${equipmentClampSuffix} → ${actionTime.toFixed(2)}s | ${calculateActionsPerHour(actionTime).toFixed(0)}/hr`
                     );
 
-                    // Find equipped task badge for details
-                    const trinketSlot = equipment.get('/item_locations/trinket');
+                    // Task speed always comes from the badge actually worn, not the saved loadout
+                    const trinketSlot = dataManager.getEquipment().get('/item_locations/trinket');
                     if (trinketSlot && trinketSlot.itemHrid) {
                         const itemDetails = itemDetailMap[trinketSlot.itemHrid];
                         if (itemDetails) {
@@ -928,7 +929,7 @@ class QuickInputButtons {
      * @returns {Object} {actionTime, totalEfficiency, efficiencyBreakdown}
      */
     calculateActionMetrics(actionDetails, gameData) {
-        const equipment = dataManager.getEquipment();
+        const { equipment } = resolveActionContext(actionDetails.type);
         const skills = dataManager.getSkills();
         const itemDetailMap = gameData?.itemDetailMap || {};
 
@@ -1063,7 +1064,7 @@ class QuickInputButtons {
      */
     getConsumableSpeed(actionData, equipment, itemDetailMap) {
         const actionType = actionData.type;
-        const drinkSlots = dataManager.getActionDrinkSlots(actionType);
+        const { drinks: drinkSlots } = resolveActionContext(actionType);
         if (!drinkSlots || drinkSlots.length === 0) return [];
 
         const consumables = [];
@@ -1169,10 +1170,9 @@ class QuickInputButtons {
             }
 
             // Get Artisan Tea reduction if active
-            const equipment = dataManager.getEquipment();
+            const { equipment, drinks: activeDrinks } = resolveActionContext(actionDetails.type);
             const itemDetailMap = gameData?.itemDetailMap || {};
             const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
-            const activeDrinks = dataManager.getActionDrinkSlots(actionDetails.type);
             const artisanBonus = parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
 
             let maxActions = Infinity;
