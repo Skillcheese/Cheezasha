@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.24.2](https://github.com/Skillcheese/Cheezasha/compare/v3.24.1...v3.24.2) (2026-12-27)
+
+### Bug Fixes
+
+- quick sell and auto-fill price without the market's Min/Max buttons ([13d2dc9](https://github.com/Skillcheese/Cheezasha/commit/13d2dc913218477deccf3e45829249067a1609d5))
+
 ## [3.24.1](https://github.com/Skillcheese/Cheezasha/compare/v3.24.0...v3.24.1) (2026-12-27)
 
 ### Bug Fixes
