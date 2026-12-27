@@ -1,7 +1,7 @@
 /**
  * Cheezasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.24.0
+ * Version: 3.24.1
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -11673,6 +11673,48 @@
     const actionCountdown = new ActionCountdown();
 
     /**
+     * Action context resolver
+     *
+     * Returns the equipment and active drinks to use when predicting an action's
+     * outcome (XP, time, profit, materials). When the loadoutSnapshot feature is
+     * enabled and a saved loadout matches the action type, that snapshot is used
+     * — so predictions reflect the gear the user would auto-equip rather than
+     * whatever happens to be on their character right now.
+     *
+     * Resolution priority (handled inside loadoutSnapshot._findSnapshot):
+     *   1. Skill-specific default loadout
+     *   2. All-skills default loadout
+     *   3. Skill-specific non-default
+     *   4. All-skills non-default
+     *   5. Fall back to currently-equipped gear / current drinks
+     *
+     * Equipment and drinks are resolved independently — it's valid to inherit the
+     * snapshot's equipment while no snapshot drinks exist, in which case the
+     * current drinks are used (and vice-versa).
+     */
+
+
+    /**
+     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
+     * @returns {{equipment: Map, drinks: Array}}
+     */
+    function resolveActionContext(actionTypeHrid) {
+        const rawDrinks =
+            loadoutSnapshot.getSnapshotDrinksForSkill(actionTypeHrid) ?? dataManager.getActionDrinkSlots(actionTypeHrid);
+
+        // Only include drinks that are actually in stock — slotted-but-empty teas give no buff
+        const inventory = dataManager.getInventory();
+        const drinks = (rawDrinks || []).filter(
+            (d) => d?.itemHrid && inventory.some((i) => i.itemHrid === d.itemHrid && (i.count || 0) > 0)
+        );
+
+        return {
+            equipment: loadoutSnapshot.getSnapshotForSkill(actionTypeHrid) ?? dataManager.getEquipment(),
+            drinks,
+        };
+    }
+
+    /**
      * Quick Input Buttons Module
      *
      * Adds quick action buttons (10, 100, 1000, Max) to action panels
@@ -12047,8 +12089,8 @@
                     return;
                 }
 
-                // Get equipment details for display
-                const equipment = dataManager.getEquipment();
+                // Get equipment details for display (saved loadout for this skill, else equipped gear)
+                const { equipment } = resolveActionContext(actionDetails.type);
                 const itemDetailMap = gameData.itemDetailMap || {};
 
                 // Calculate speed breakdown
@@ -12146,8 +12188,8 @@
                             `${displayTimeAfterEquipment.toFixed(2)}s${equipmentClampSuffix} → ${actionTime.toFixed(2)}s | ${profitHelpers_js.calculateActionsPerHour(actionTime).toFixed(0)}/hr`
                         );
 
-                        // Find equipped task badge for details
-                        const trinketSlot = equipment.get('/item_locations/trinket');
+                        // Task speed always comes from the badge actually worn, not the saved loadout
+                        const trinketSlot = dataManager.getEquipment().get('/item_locations/trinket');
                         if (trinketSlot && trinketSlot.itemHrid) {
                             const itemDetails = itemDetailMap[trinketSlot.itemHrid];
                             if (itemDetails) {
@@ -12583,7 +12625,7 @@
          * @returns {Object} {actionTime, totalEfficiency, efficiencyBreakdown}
          */
         calculateActionMetrics(actionDetails, gameData) {
-            const equipment = dataManager.getEquipment();
+            const { equipment } = resolveActionContext(actionDetails.type);
             const skills = dataManager.getSkills();
             const itemDetailMap = gameData?.itemDetailMap || {};
 
@@ -12718,7 +12760,7 @@
          */
         getConsumableSpeed(actionData, equipment, itemDetailMap) {
             const actionType = actionData.type;
-            const drinkSlots = dataManager.getActionDrinkSlots(actionType);
+            const { drinks: drinkSlots } = resolveActionContext(actionType);
             if (!drinkSlots || drinkSlots.length === 0) return [];
 
             const consumables = [];
@@ -12824,10 +12866,9 @@
                 }
 
                 // Get Artisan Tea reduction if active
-                const equipment = dataManager.getEquipment();
+                const { equipment, drinks: activeDrinks } = resolveActionContext(actionDetails.type);
                 const itemDetailMap = gameData?.itemDetailMap || {};
                 const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
-                const activeDrinks = dataManager.getActionDrinkSlots(actionDetails.type);
                 const artisanBonus = teaParser_js.parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
 
                 let maxActions = Infinity;
@@ -25192,48 +25233,6 @@
     }
 
     const pinnedActionsPage = new PinnedActionsPage();
-
-    /**
-     * Action context resolver
-     *
-     * Returns the equipment and active drinks to use when predicting an action's
-     * outcome (XP, time, profit, materials). When the loadoutSnapshot feature is
-     * enabled and a saved loadout matches the action type, that snapshot is used
-     * — so predictions reflect the gear the user would auto-equip rather than
-     * whatever happens to be on their character right now.
-     *
-     * Resolution priority (handled inside loadoutSnapshot._findSnapshot):
-     *   1. Skill-specific default loadout
-     *   2. All-skills default loadout
-     *   3. Skill-specific non-default
-     *   4. All-skills non-default
-     *   5. Fall back to currently-equipped gear / current drinks
-     *
-     * Equipment and drinks are resolved independently — it's valid to inherit the
-     * snapshot's equipment while no snapshot drinks exist, in which case the
-     * current drinks are used (and vice-versa).
-     */
-
-
-    /**
-     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
-     * @returns {{equipment: Map, drinks: Array}}
-     */
-    function resolveActionContext(actionTypeHrid) {
-        const rawDrinks =
-            loadoutSnapshot.getSnapshotDrinksForSkill(actionTypeHrid) ?? dataManager.getActionDrinkSlots(actionTypeHrid);
-
-        // Only include drinks that are actually in stock — slotted-but-empty teas give no buff
-        const inventory = dataManager.getInventory();
-        const drinks = (rawDrinks || []).filter(
-            (d) => d?.itemHrid && inventory.some((i) => i.itemHrid === d.itemHrid && (i.count || 0) > 0)
-        );
-
-        return {
-            equipment: loadoutSnapshot.getSnapshotForSkill(actionTypeHrid) ?? dataManager.getEquipment(),
-            drinks,
-        };
-    }
 
     /**
      * Drink Calculator Utility
