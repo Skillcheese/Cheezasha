@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.24.3](https://github.com/Skillcheese/Cheezasha/compare/v3.24.2...v3.24.3) (2026-12-27)
+
+### Bug Fixes
+
+- area attacks hit every enemy in combat sims, and promoted pawns join the fight ([e578bb5](https://github.com/Skillcheese/Cheezasha/commit/e578bb57c75f1ad7281eedbb27b7c2787cce0293))
+
+### Performance Improvements
+
+- cut idle lag and stutter, and speed up combat sims ([8c6e58d](https://github.com/Skillcheese/Cheezasha/commit/8c6e58d296bc878003b9cf45deccd3eac43a7c8c))
+
 ## [3.24.2](https://github.com/Skillcheese/Cheezasha/compare/v3.24.1...v3.24.2) (2026-12-27)
 
 ### Bug Fixes
