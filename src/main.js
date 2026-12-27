@@ -136,7 +136,7 @@ if (isCombatSimulatorPage()) {
     const cheezashaRoot = targetWindow.Cheezasha || {};
     targetWindow.Cheezasha = cheezashaRoot;
 
-    cheezashaRoot.version = '3.24.0';
+    cheezashaRoot.version = '3.24.1';
 
     cheezashaRoot.features = {
         list: () => config.getFeaturesByCategory(),
