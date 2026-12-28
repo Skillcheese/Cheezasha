@@ -1,7 +1,7 @@
 /**
  * Cheezasha Market Library
  * Market, inventory, and economy features
- * Version: 3.24.3
+ * Version: 3.24.4
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1971,6 +1971,27 @@ self.onmessage = function (e) {
     }
 
     /**
+     * Shared Instance
+     * Production builds bundle a copy of a module into every library that imports it, so a module that
+     * keeps state would keep it once per library: one copy gets initialized or updated, and the others
+     * silently stay empty. Creating that state through this helper makes all copies use the same one.
+     */
+
+    const ROOT_KEY = '__cheezashaShared';
+
+    /**
+     * Get the instance shared by all libraries, creating it on first use.
+     * @template T
+     * @param {string} name - Unique name of the instance
+     * @param {() => T} create - Creates the instance
+     * @returns {T}
+     */
+    function sharedInstance(name, create) {
+        const instances = (globalThis[ROOT_KEY] ??= {});
+        return (instances[name] ??= create());
+    }
+
+    /**
      * Expected Value Calculator Module
      * Calculates expected value for openable containers
      */
@@ -2394,7 +2415,7 @@ self.onmessage = function (e) {
         }
     }
 
-    const expectedValueCalculator = new ExpectedValueCalculator();
+    const expectedValueCalculator = sharedInstance('expectedValueCalculator', () => new ExpectedValueCalculator());
 
     /**
      * Alchemy Profit Calculator Module
@@ -20397,7 +20418,7 @@ self.onmessage = function (e) {
         }
     }
 
-    const loadoutSnapshot = new LoadoutSnapshot();
+    const loadoutSnapshot = sharedInstance('loadoutSnapshot', () => new LoadoutSnapshot());
 
     /**
      * Networth Calculator
@@ -23211,7 +23232,7 @@ self.onmessage = function (e) {
      */
 
 
-    const panels = new Set();
+    const panels = sharedInstance('floatingPanels', () => new Set());
 
     /**
      * Register a floating panel element for z-index management

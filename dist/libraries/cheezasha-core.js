@@ -1,7 +1,7 @@
 /**
  * Cheezasha Core Library
  * Core infrastructure and API clients
- * Version: 3.24.3
+ * Version: 3.24.4
  * License: CC-BY-NC-SA-4.0
  */
 

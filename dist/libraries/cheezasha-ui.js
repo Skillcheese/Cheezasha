@@ -1,7 +1,7 @@
 /**
  * Cheezasha UI Library
  * UI enhancements, tasks, skills, and misc features
- * Version: 3.24.3
+ * Version: 3.24.4
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -3553,6 +3553,27 @@ ${starCSS}
     };
 
     /**
+     * Shared Instance
+     * Production builds bundle a copy of a module into every library that imports it, so a module that
+     * keeps state would keep it once per library: one copy gets initialized or updated, and the others
+     * silently stay empty. Creating that state through this helper makes all copies use the same one.
+     */
+
+    const ROOT_KEY = '__cheezashaShared';
+
+    /**
+     * Get the instance shared by all libraries, creating it on first use.
+     * @template T
+     * @param {string} name - Unique name of the instance
+     * @param {() => T} create - Creates the instance
+     * @returns {T}
+     */
+    function sharedInstance(name, create) {
+        const instances = (globalThis[ROOT_KEY] ??= {});
+        return (instances[name] ??= create());
+    }
+
+    /**
      * Floating Panel Z-Index Manager
      * Manages bring-to-front ordering for persistent floating panels.
      * All panels are capped below config.Z_FLOATING_PANEL + 99 (1199)
@@ -3560,7 +3581,7 @@ ${starCSS}
      */
 
 
-    const panels = new Set();
+    const panels = sharedInstance('floatingPanels', () => new Set());
 
     /**
      * Register a floating panel element for z-index management
@@ -7616,7 +7637,7 @@ ${starCSS}
         }
     }
 
-    const loadoutSnapshot = new LoadoutSnapshot();
+    const loadoutSnapshot = sharedInstance('loadoutSnapshot', () => new LoadoutSnapshot());
 
     /**
      * Combat Simulator Adapter
@@ -18913,6 +18934,9 @@ ${starCSS}
          * @returns {boolean} New pin state
          */
         async togglePin(actionHrid) {
+            // Without the saved pins loaded, saving below would overwrite them
+            await this.initialize();
+
             if (this.pinnedActions.has(actionHrid)) {
                 this.pinnedActions.delete(actionHrid);
             } else {
@@ -19143,7 +19167,7 @@ ${starCSS}
         }
     }
 
-    const actionPanelSort = new ActionPanelSort();
+    const actionPanelSort = sharedInstance('actionPanelSort', () => new ActionPanelSort());
 
     /**
      * All Items Tab
@@ -23035,7 +23059,7 @@ ${starCSS}
         }
     }
 
-    const scrollSimulator = new ScrollSimulator();
+    const scrollSimulator = sharedInstance('scrollSimulator', () => new ScrollSimulator());
 
     /**
      * Scroll Buff Values
@@ -24017,18 +24041,18 @@ ${starCSS}
 
     const STORAGE_KEY$4 = 'Cheezasha_customPriceOverrides';
 
-    /** @type {Object|null} In-memory cache of overrides */
-    let overridesCache = null;
+    /** @type {{overrides: Object|null}} In-memory cache of overrides */
+    const cache = sharedInstance('customPriceOverrides', () => ({ overrides: null }));
 
     /**
      * Load overrides from storage into cache
      * @returns {Promise<Object>} The overrides object
      */
     async function loadOverrides() {
-        if (overridesCache === null) {
-            overridesCache = (await storage.getJSON(STORAGE_KEY$4, 'settings', {})) || {};
+        if (cache.overrides === null) {
+            cache.overrides = (await storage.getJSON(STORAGE_KEY$4, 'settings', {})) || {};
         }
-        return overridesCache;
+        return cache.overrides;
     }
 
     /**
@@ -24036,12 +24060,12 @@ ${starCSS}
      * @returns {Object} The overrides object (may be empty if not yet loaded)
      */
     function getCustomPriceOverrides() {
-        if (overridesCache === null) {
+        if (cache.overrides === null) {
             // Trigger async load but return empty for now
             loadOverrides();
             return {};
         }
-        return overridesCache;
+        return cache.overrides;
     }
 
     /**
@@ -24078,7 +24102,7 @@ ${starCSS}
             overrides[key] = entry;
         }
 
-        overridesCache = overrides;
+        cache.overrides = overrides;
         await storage.setJSON(STORAGE_KEY$4, overrides, 'settings', true);
     }
 
@@ -24091,7 +24115,7 @@ ${starCSS}
         const overrides = await loadOverrides();
         const key = `${itemHrid}:${enhancementLevel}`;
         delete overrides[key];
-        overridesCache = overrides;
+        cache.overrides = overrides;
         await storage.setJSON(STORAGE_KEY$4, overrides, 'settings', true);
     }
 

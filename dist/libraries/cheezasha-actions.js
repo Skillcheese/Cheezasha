@@ -1,7 +1,7 @@
 /**
  * Cheezasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.24.3
+ * Version: 3.24.4
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1584,6 +1584,27 @@
     }
 
     /**
+     * Shared Instance
+     * Production builds bundle a copy of a module into every library that imports it, so a module that
+     * keeps state would keep it once per library: one copy gets initialized or updated, and the others
+     * silently stay empty. Creating that state through this helper makes all copies use the same one.
+     */
+
+    const ROOT_KEY = '__cheezashaShared';
+
+    /**
+     * Get the instance shared by all libraries, creating it on first use.
+     * @template T
+     * @param {string} name - Unique name of the instance
+     * @param {() => T} create - Creates the instance
+     * @returns {T}
+     */
+    function sharedInstance(name, create) {
+        const instances = (globalThis[ROOT_KEY] ??= {});
+        return (instances[name] ??= create());
+    }
+
+    /**
      * Loadout Snapshot
      *
      * Listens for `loadouts_updated` WebSocket messages to capture all loadout configurations
@@ -1942,7 +1963,7 @@
         }
     }
 
-    const loadoutSnapshot = new LoadoutSnapshot();
+    const loadoutSnapshot = sharedInstance('loadoutSnapshot', () => new LoadoutSnapshot());
 
     /**
      * Scroll Simulator
@@ -2028,7 +2049,7 @@
         }
     }
 
-    const scrollSimulator = new ScrollSimulator();
+    const scrollSimulator = sharedInstance('scrollSimulator', () => new ScrollSimulator());
 
     /**
      * Scroll Buff Values
@@ -4708,6 +4729,9 @@
          * @returns {boolean} New pin state
          */
         async togglePin(actionHrid) {
+            // Without the saved pins loaded, saving below would overwrite them
+            await this.initialize();
+
             if (this.pinnedActions.has(actionHrid)) {
                 this.pinnedActions.delete(actionHrid);
             } else {
@@ -4938,7 +4962,7 @@
         }
     }
 
-    const actionPanelSort = new ActionPanelSort();
+    const actionPanelSort = sharedInstance('actionPanelSort', () => new ActionPanelSort());
 
     /**
      * Action Filter Manager
@@ -7500,266 +7524,6 @@
         return dto;
     }
 
-    /**
-     * Build a player DTO from a cached party member profile.
-     * @param {Object} profile - Profile data with .profile sub-object
-     * @param {Object} clientData - initClientData
-     * @param {Object} battleData - Battle data (optional, for consumable detection)
-     * @returns {Object} Player DTO in engine format
-     */
-    function buildPartyMemberDTO(profile, clientData, battleData) {
-        const itemDetailMap = clientData?.itemDetailMap || {};
-
-        const dto = {
-            staminaLevel: 1,
-            intelligenceLevel: 1,
-            attackLevel: 1,
-            meleeLevel: 1,
-            defenseLevel: 1,
-            rangedLevel: 1,
-            magicLevel: 1,
-            hrid: 'player',
-            debuffOnLevelGap: 0,
-            equipment: {},
-            food: [],
-            drinks: [],
-            abilities: [],
-            houseRooms: {},
-        };
-
-        // Extract skill levels
-        for (const skill of profile.profile?.characterSkills || []) {
-            const skillName = skill.skillHrid?.split('/').pop();
-            const key = skillName + 'Level';
-            if (dto[key] !== undefined) {
-                dto[key] = skill.level || 1;
-            }
-        }
-
-        // Extract equipment from wearableItemMap → keyed by equipmentDetail.type
-        if (profile.profile?.wearableItemMap) {
-            for (const key in profile.profile.wearableItemMap) {
-                const item = profile.profile.wearableItemMap[key];
-                const itemDetail = itemDetailMap[item.itemHrid];
-                if (!itemDetail?.equipmentDetail?.type) continue;
-                dto.equipment[itemDetail.equipmentDetail.type] = {
-                    hrid: item.itemHrid,
-                    enhancementLevel: item.enhancementLevel || 0,
-                };
-            }
-        }
-
-        dto.talismans = buildTalismanDTOs(profile.profile?.slottedTalismans);
-
-        // Try to get consumables from battle data first
-        let battlePlayer = null;
-        if (battleData?.players) {
-            battlePlayer = battleData.players.find((p) => p.character?.id === profile.characterID);
-        }
-        // Build trigger map — prefer battle data triggers over profile triggers (battle data is fresher)
-        const triggerMap = {
-            ...(battlePlayer?.abilityCombatTriggersMap || profile.profile?.abilityCombatTriggersMap || {}),
-            ...(battlePlayer?.consumableCombatTriggersMap || profile.profile?.consumableCombatTriggersMap || {}),
-        };
-
-        const buildTriggerDTOs = (hrid) => {
-            const rawTriggers = triggerMap[hrid];
-            if (!Array.isArray(rawTriggers)) return null;
-            return rawTriggers.map((t) => ({
-                dependencyHrid: t.dependencyHrid,
-                conditionHrid: t.conditionHrid,
-                comparatorHrid: t.comparatorHrid,
-                value: t.value || 0,
-            }));
-        };
-
-        // Consumables: prefer battle data, fall back to trigger map keys
-        if (battlePlayer?.combatConsumables) {
-            let foodIndex = 0;
-            let drinkIndex = 0;
-            for (const consumable of battlePlayer.combatConsumables) {
-                const hrid = consumable.itemHrid;
-                const isDrink =
-                    hrid.includes('/drinks/') ||
-                    hrid.includes('coffee') ||
-                    itemDetailMap[hrid]?.categoryHrid?.includes('drink');
-                if (isDrink && drinkIndex < 3) {
-                    dto.drinks.push({ hrid, triggers: buildTriggerDTOs(hrid) });
-                    drinkIndex++;
-                } else if (!isDrink && foodIndex < 3) {
-                    dto.food.push({ hrid, triggers: buildTriggerDTOs(hrid) });
-                    foodIndex++;
-                }
-            }
-        } else {
-            // Fall back to trigger map keys for consumable HRIDs
-            const consumableHrids = Object.keys(profile.profile?.consumableCombatTriggersMap || {});
-            let foodIndex = 0;
-            let drinkIndex = 0;
-            for (const hrid of consumableHrids) {
-                const isDrink =
-                    hrid.includes('/drinks/') ||
-                    hrid.includes('coffee') ||
-                    itemDetailMap[hrid]?.categoryHrid?.includes('drink');
-                if (isDrink && drinkIndex < 3) {
-                    dto.drinks.push({ hrid, triggers: buildTriggerDTOs(hrid) });
-                    drinkIndex++;
-                } else if (!isDrink && foodIndex < 3) {
-                    dto.food.push({ hrid, triggers: buildTriggerDTOs(hrid) });
-                    foodIndex++;
-                }
-            }
-        }
-
-        // Pad remaining slots with null
-        while (dto.food.length < 3) dto.food.push(null);
-        while (dto.drinks.length < 3) dto.drinks.push(null);
-
-        // Extract abilities
-        for (let i = 0; i < 5; i++) dto.abilities.push(null);
-        let normalAbilityIndex = 1;
-        const equippedAbilities = profile.profile?.equippedAbilities || [];
-        for (const ability of equippedAbilities) {
-            if (!ability?.abilityHrid) continue;
-            const isSpecial = clientData?.abilityDetailMap?.[ability.abilityHrid]?.isSpecialAbility || false;
-            const abilityDTO = {
-                hrid: ability.abilityHrid,
-                level: ability.level || 1,
-                triggers: buildTriggerDTOs(ability.abilityHrid),
-            };
-            if (isSpecial) {
-                dto.abilities[0] = abilityDTO;
-            } else if (normalAbilityIndex < 5) {
-                dto.abilities[normalAbilityIndex++] = abilityDTO;
-            }
-        }
-
-        // House rooms
-        if (profile.profile?.characterHouseRoomMap) {
-            for (const house of Object.values(profile.profile.characterHouseRoomMap)) {
-                dto.houseRooms[house.houseRoomHrid] = house.level;
-            }
-        }
-
-        return dto;
-    }
-
-    /**
-     * Calculate combat level for level gap debuff.
-     * @param {Object} dto - Player DTO
-     * @returns {number} Combat level
-     */
-    function calcCombatLevel(dto) {
-        return Math.floor(
-            0.1 *
-                (dto.staminaLevel +
-                    dto.intelligenceLevel +
-                    dto.attackLevel +
-                    dto.defenseLevel +
-                    Math.max(dto.meleeLevel, dto.rangedLevel, dto.magicLevel)) +
-                0.5 * Math.max(dto.attackLevel, dto.defenseLevel, dto.meleeLevel, dto.rangedLevel, dto.magicLevel)
-        );
-    }
-
-    /**
-     * Build player DTOs for all party members (or solo if not in a party).
-     * Auto-detects party from characterData and loads cached profiles.
-     * @returns {Promise<{players: Array, playerNames: Array<string>, missingMembers: Array<string>}>}
-     */
-    async function buildAllPlayerDTOs() {
-        const characterData = dataManager.characterData;
-        const clientData = dataManager.getInitClientData();
-
-        if (!characterData) {
-            return { players: [], playerInfo: [], selfHrid: 'player1', missingMembers: [] };
-        }
-
-        const hasParty = characterData.partyInfo?.partySlotMap;
-
-        if (!hasParty) {
-            // Solo mode
-            const selfDTO = buildPlayerDTO();
-            if (!selfDTO) return { players: [], playerInfo: [], selfHrid: 'player1', missingMembers: [] };
-            return {
-                players: [selfDTO],
-                playerInfo: [{ hrid: selfDTO.hrid, name: characterData.character?.name || 'Player 1' }],
-                selfHrid: selfDTO.hrid,
-                missingMembers: [],
-            };
-        }
-
-        // Party mode — load profile list from IndexedDB
-        let profileList = [];
-        try {
-            profileList = (await storage.getJSON('profile_list', 'combatExport', null)) || [];
-        } catch (error) {
-            console.error('[CombatSimAdapter] Failed to load profile list:', error);
-        }
-
-        // Get battle data for consumable detection
-        const battleData = dataManager.battleData || null;
-
-        const players = [];
-        const playerNames = [];
-        const missingMembers = [];
-        let selfHrid = null;
-        let slotIndex = 1;
-
-        for (const member of Object.values(characterData.partyInfo.partySlotMap)) {
-            if (!member.characterID) continue;
-
-            if (member.characterID === characterData.character.id) {
-                // Self
-                const selfDTO = buildPlayerDTO();
-                if (selfDTO) {
-                    selfDTO.hrid = 'player' + slotIndex;
-                    selfHrid = selfDTO.hrid;
-                    players.push(selfDTO);
-                    playerNames.push(characterData.character.name || 'Player ' + slotIndex);
-                }
-            } else {
-                // Party member — look up in profile list (IndexedDB, cross-session)
-                const profile = profileList.find((p) => p.characterID === member.characterID);
-
-                if (profile) {
-                    const memberDTO = buildPartyMemberDTO(profile, clientData, battleData);
-                    memberDTO.hrid = 'player' + slotIndex;
-                    players.push(memberDTO);
-                    playerNames.push(profile.characterName || 'Player ' + slotIndex);
-                } else {
-                    missingMembers.push(member.characterName || 'Unknown');
-                }
-            }
-            slotIndex++;
-        }
-
-        // Calculate level gap debuff
-        if (players.length > 1) {
-            let maxCombatLevel = 0;
-            const levels = players.map((p) => {
-                const level = calcCombatLevel(p);
-                maxCombatLevel = Math.max(maxCombatLevel, level);
-                return level;
-            });
-
-            for (let i = 0; i < players.length; i++) {
-                const ratio = maxCombatLevel / levels[i];
-                if (ratio > 1.2) {
-                    const maxDebuff = 0.9;
-                    const levelPercent = Math.floor((ratio - 1.2) * 100) / 100;
-                    players[i].debuffOnLevelGap = -1 * Math.min(maxDebuff, 3 * levelPercent);
-                } else {
-                    players[i].debuffOnLevelGap = 0;
-                }
-            }
-        }
-
-        // Build playerInfo: hrid → name mapping in player order, for tab rendering
-        const playerInfo = players.map((p, i) => ({ hrid: p.hrid, name: playerNames[i] }));
-
-        return { players, playerInfo, selfHrid: selfHrid || players[0]?.hrid || 'player1', missingMembers };
-    }
-
     // Last community buff levels seen active this session. The combat XP and drop buffs are almost
     // always running, so sims assume they're on even during a lapse, at the last level seen (or 1).
     const lastSeenCommunityBuffLevels = { comExp: 1, comDrop: 1 };
@@ -7975,6 +7739,8 @@
 
     let workerBlobURL = null;
     let taskIdCounter = 0;
+
+    const MIN_HOURS_PER_WORKER = 20;
     const MAX_WORKERS = 4;
 
     // Persistent worker pool: reused across many small sim calls (e.g. hundreds of calls during
@@ -8355,7 +8121,7 @@
      * @returns {Promise<Object>} Merged SimResult
      */
     async function runSimulation(params, onProgress) {
-        const { gameData, playerDTOs, zoneHrid, difficultyTier, hours, communityBuffs, infiniteMana } =
+        const { gameData, playerDTOs, zoneHrid, difficultyTier, hours, communityBuffs, singleWorker, infiniteMana } =
             params;
 
         const guildCombatBuffs = playerDTOs[0]?.guildCombatBuffs;
@@ -8363,9 +8129,11 @@
         const ONE_HOUR_NS = 3600 * 1e9;
 
         // Determine worker count
-        getMaxWorkers();
-        const workerCount = 1
-            ;
+        const maxWorkers = getMaxWorkers();
+        const workerCount = singleWorker
+            ? 1
+            : Math.min(maxWorkers, Math.floor(hours / MIN_HOURS_PER_WORKER))
+              ;
 
         // Split hours across workers
         const baseHours = Math.floor(hours / workerCount);
@@ -8408,81 +8176,51 @@
     /**
      * Combat ETA Estimator
      *
-     * Estimates kills/hr for the player's currently active combat zone by running a short,
-     * single-worker combat simulation, so finite ("Kill N") combat tasks can show a time
-     * remaining estimate the same way non-combat actions do.
+     * Estimates encounters (kills)/hr for a queued combat task by simulating it with the gear the task
+     * uses, so finite ("Kill N") combat tasks can show a time remaining estimate the same way
+     * non-combat actions do.
      *
-     * The result is cached per zone+difficultyTier and re-simulated at most every
-     * REFRESH_INTERVAL_MS, so a lucky/unlucky sim doesn't lock in a stale rate forever but
-     * we also don't re-simulate on every kill.
+     * Each task is simulated once, the first time its rate is needed, and the result is kept.
      */
 
 
-    const REFRESH_INTERVAL_MS = 30 * 60 * 1000;
-    const SIM_HOURS = 1;
+    const SIM_HOURS = 100;
     const ONE_HOUR_NS = 3600 * 1e9;
 
     class CombatEtaEstimator {
         constructor() {
-            // Keyed by zone|tier|loadout — the queue menu can show several distinct combat actions
-            // at once, so a single shared cache slot would thrash: computing zone B's estimate would
-            // evict zone A's just-resolved value, flipping its row back to "Calculating…" forever.
-            this.cache = new Map(); // key -> { encountersPerHour, timestamp }
-            this.pending = new Map(); // key -> in-flight recompute promise
+            this.cache = new Map(); // key -> encounters/hr
+            this.pending = new Map(); // key -> in-flight simulation promise
             this.listeners = new Set();
         }
 
         /**
-         * Get estimated encounters (kills)/hr for a combat zone, using a cached value when fresh.
-         * Returns a stale cached value immediately (while refreshing in the background) rather than
-         * blocking the caller, so the UI never has to wait on a resim once an initial value exists.
-         * @param {string} zoneHrid
-         * @param {number} difficultyTier
-         * @param {number} [loadoutId] - characterLoadoutID the action was queued with (0/undefined = none)
-         * @returns {Promise<number|null>} Encounters/hr, or null if unavailable (e.g. still computing)
+         * Get estimated encounters (kills)/hr for a combat task, simulating it on the first call.
+         * @param {Object} action - Combat action object from dataManager
+         * @returns {Promise<number|null>} Encounters/hr, or null if unavailable
          */
-        async getKillsPerHour(zoneHrid, difficultyTier, loadoutId) {
-            const loadoutName = this._resolveLoadoutName(loadoutId);
-            const key = this._buildKey(zoneHrid, difficultyTier, loadoutName);
-            const entry = this.cache.get(key);
-            const isFresh = entry && Date.now() - entry.timestamp < REFRESH_INTERVAL_MS;
-
-            if (isFresh) {
-                return entry.encountersPerHour;
-            }
-
-            const pending = this._startRefresh(key, zoneHrid, difficultyTier, loadoutName);
-
-            if (entry) {
-                // Stale value available — return it now, let the resim update the cache in the background.
-                pending.catch(() => {});
-                return entry.encountersPerHour;
-            }
-
-            return pending;
+        async getKillsPerHour(action) {
+            const loadoutName = this._resolveLoadoutName(action.characterLoadoutID);
+            const key = this._buildKey(action, loadoutName);
+            return this.cache.get(key) ?? this._startSim(key, action, loadoutName);
         }
 
         /**
          * Synchronous cache lookup for callers (e.g. queue-menu rendering) that can't await a sim.
-         * Kicks off a background refresh when the cache is missing/stale and notifies subscribers
-         * once it resolves, but never blocks — returns the current cached value (possibly stale) or
-         * null if nothing has been computed yet.
-         * @param {string} zoneHrid
-         * @param {number} difficultyTier
-         * @param {number} [loadoutId] - characterLoadoutID the action was queued with (0/undefined = none)
-         * @returns {number|null}
+         * Starts the simulation if the task has none yet; subscribers are notified once it resolves.
+         * @param {Object} action - Combat action object from dataManager
+         * @returns {number|null} Encounters/hr, or null if not simulated yet
          */
-        peek(zoneHrid, difficultyTier, loadoutId) {
-            const loadoutName = this._resolveLoadoutName(loadoutId);
-            const key = this._buildKey(zoneHrid, difficultyTier, loadoutName);
-            const entry = this.cache.get(key);
-            const isFresh = entry && Date.now() - entry.timestamp < REFRESH_INTERVAL_MS;
+        peek(action) {
+            const loadoutName = this._resolveLoadoutName(action.characterLoadoutID);
+            const key = this._buildKey(action, loadoutName);
+            const encountersPerHour = this.cache.get(key) ?? null;
 
-            if (!isFresh) {
-                this._startRefresh(key, zoneHrid, difficultyTier, loadoutName).catch(() => {});
+            if (encountersPerHour === null) {
+                this._startSim(key, action, loadoutName);
             }
 
-            return entry ? entry.encountersPerHour : null;
+            return encountersPerHour;
         }
 
         /**
@@ -8498,28 +8236,27 @@
         }
 
         /**
-         * Build a cache key that also accounts for the loadout the sim runs with, so actions queued
-         * with different loadouts (or a changed default-loadout setting) don't share a cached rate.
-         * @param {string} zoneHrid
-         * @param {number} difficultyTier
+         * Build the cache key for a task. The loadout name is part of it because loadouts can finish
+         * loading after the first lookup, and a rate for the wrong gear must not stick to the task.
+         * @param {Object} action
          * @param {string} loadoutName
          * @returns {string}
          */
-        _buildKey(zoneHrid, difficultyTier, loadoutName) {
-            return `${zoneHrid}|${difficultyTier}|${loadoutName}`;
+        _buildKey(action, loadoutName) {
+            return `${action.id}|${action.actionHrid}|${action.difficultyTier || 0}|${loadoutName}`;
         }
 
         /**
-         * Start (or join) an in-flight recompute for the given key.
+         * Start (or join) the in-flight simulation for the given key.
          * @returns {Promise<number|null>}
          */
-        _startRefresh(key, zoneHrid, difficultyTier, loadoutName) {
+        _startSim(key, action, loadoutName) {
             const existing = this.pending.get(key);
             if (existing) {
                 return existing;
             }
 
-            const promise = this._runSim(key, zoneHrid, difficultyTier, loadoutName).finally(() => {
+            const promise = this._runSim(key, action, loadoutName).finally(() => {
                 this.pending.delete(key);
             });
             this.pending.set(key, promise);
@@ -8548,41 +8285,35 @@
         }
 
         /**
-         * Run the short simulation and update the cache.
+         * Simulate the task and cache its encounters/hr.
          * @param {string} key
-         * @param {string} zoneHrid
-         * @param {number} difficultyTier
+         * @param {Object} action
          * @param {string} loadoutName - Loadout snapshot to apply, or '' for currently-equipped gear
          * @returns {Promise<number|null>}
          */
-        async _runSim(key, zoneHrid, difficultyTier, loadoutName) {
+        async _runSim(key, action, loadoutName) {
             try {
                 const gameData = buildGameDataPayload();
-                if (!gameData) return null;
-
-                const { players } = await buildAllPlayerDTOs();
-                if (!players || players.length === 0) return null;
+                const player = buildPlayerDTO();
+                if (!gameData || !player) return null;
 
                 if (loadoutName) {
-                    applyLoadoutSnapshotToDTO(players[0], loadoutName, gameData);
+                    applyLoadoutSnapshotToDTO(player, loadoutName, gameData);
                 }
-
-                const communityBuffs = getCommunityBuffs();
 
                 const result = await runSimulation({
                     gameData,
-                    playerDTOs: [players[0]],
-                    zoneHrid,
-                    difficultyTier,
+                    playerDTOs: [player],
+                    zoneHrid: action.actionHrid,
+                    difficultyTier: action.difficultyTier || 0,
                     hours: SIM_HOURS,
-                    communityBuffs,
-                    singleWorker: true,
+                    communityBuffs: getCommunityBuffs(),
                 });
 
                 const simHours = (result?.simulatedTime || 0) / ONE_HOUR_NS || SIM_HOURS;
                 const encountersPerHour = (result?.encounters || 0) / simHours;
 
-                this.cache.set(key, { encountersPerHour, timestamp: Date.now() });
+                this.cache.set(key, encountersPerHour);
                 this._notify();
                 return encountersPerHour;
             } catch (error) {
@@ -8793,7 +8524,7 @@
             this.activeProfitCalculationId = null; // Track active profit calculation to prevent race conditions
             this.activeBarProfitId = null;
             this.activeCombatEtaId = null;
-            this.combatEtaPendingKey = null; // zone|tier key of the in-flight combat ETA calc, if any
+            this.combatEtaPendingKey = null; // task id of the in-flight combat ETA calc, if any
             this.waitForPanelTimeout = null;
             this.retryUpdateTimeout = null;
             this.actionsUpdatedDebounceTimer = null;
@@ -9211,11 +8942,7 @@
                     totalTime = Infinity;
                 } else {
                     count = actionObj.maxCount - actionObj.currentCount;
-                    const killsPerHour = combatEtaEstimator.peek(
-                        actionObj.actionHrid,
-                        actionObj.difficultyTier || 0,
-                        actionObj.characterLoadoutID
-                    );
+                    const killsPerHour = combatEtaEstimator.peek(actionObj);
                     if (killsPerHour && isFinite(killsPerHour) && killsPerHour > 0) {
                         totalTime = (count / killsPerHour) * 3600;
                         actionTimeSeconds = totalTime;
@@ -10903,11 +10630,7 @@
                                 hasInfinite = true;
                             } else {
                                 count = currentAction.maxCount - currentAction.currentCount;
-                                const killsPerHour = combatEtaEstimator.peek(
-                                    currentAction.actionHrid,
-                                    currentAction.difficultyTier || 0,
-                                    currentAction.characterLoadoutID
-                                );
+                                const killsPerHour = combatEtaEstimator.peek(currentAction);
                                 if (killsPerHour && isFinite(killsPerHour) && killsPerHour > 0) {
                                     const totalTime = (count / killsPerHour) * 3600;
                                     accumulatedTime += totalTime;
@@ -11064,11 +10787,7 @@
                             totalTime = Infinity;
                         } else {
                             count = actionObj.maxCount - actionObj.currentCount;
-                            const killsPerHour = combatEtaEstimator.peek(
-                                actionObj.actionHrid,
-                                actionObj.difficultyTier || 0,
-                                actionObj.characterLoadoutID
-                            );
+                            const killsPerHour = combatEtaEstimator.peek(actionObj);
                             if (killsPerHour && isFinite(killsPerHour) && killsPerHour > 0) {
                                 totalTime = (count / killsPerHour) * 3600;
                                 accumulatedTime += totalTime;
@@ -11558,9 +11277,8 @@
 
         /**
          * Estimate and display time remaining for a finite ("Kill N") combat task.
-         * Uses combatEtaEstimator's cached kills/hr (re-simulated at most every 30 min), so most
-         * calls resolve from cache instantly; only the first call for a new zone actually waits
-         * on a simulation.
+         * Uses combatEtaEstimator's kills/hr, which is simulated once per task and then cached, so
+         * only the first call for a new task actually waits on a simulation.
          * @param {Object} action - Current combat action object from dataManager
          */
         async updateCombatEtaDisplay(action) {
@@ -11582,21 +11300,17 @@
                 return;
             }
 
-            // Don't invalidate an in-flight calculation for the same zone/tier — the periodic
+            // Don't invalidate an in-flight calculation for the same task — the periodic
             // safety-net timer calls this every few seconds, and a fresh-zone simulation can take
             // longer than that interval. Reusing the same calcId lets the original await win instead
             // of being cancelled by every subsequent tick before it ever resolves.
-            const key = `${action.actionHrid}|${action.difficultyTier || 0}|${action.characterLoadoutID || 0}`;
+            const key = String(action.id);
             const calcId = this.combatEtaPendingKey === key ? this.activeCombatEtaId : Date.now() + Math.random();
             this.activeCombatEtaId = calcId;
             this.combatEtaPendingKey = key;
 
             try {
-                const encountersPerHour = await combatEtaEstimator.getKillsPerHour(
-                    action.actionHrid,
-                    action.difficultyTier || 0,
-                    action.characterLoadoutID
-                );
+                const encountersPerHour = await combatEtaEstimator.getKillsPerHour(action);
 
                 if (this.activeCombatEtaId !== calcId || !this.displayElement) return;
 

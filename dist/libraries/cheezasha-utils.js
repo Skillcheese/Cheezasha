@@ -1,7 +1,7 @@
 /**
  * Cheezasha Utils Library
  * All utility modules
- * Version: 3.24.3
+ * Version: 3.24.4
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -551,6 +551,27 @@
     });
 
     /**
+     * Shared Instance
+     * Production builds bundle a copy of a module into every library that imports it, so a module that
+     * keeps state would keep it once per library: one copy gets initialized or updated, and the others
+     * silently stay empty. Creating that state through this helper makes all copies use the same one.
+     */
+
+    const ROOT_KEY = '__cheezashaShared';
+
+    /**
+     * Get the instance shared by all libraries, creating it on first use.
+     * @template T
+     * @param {string} name - Unique name of the instance
+     * @param {() => T} create - Creates the instance
+     * @returns {T}
+     */
+    function sharedInstance(name, create) {
+        const instances = (globalThis[ROOT_KEY] ??= {});
+        return (instances[name] ??= create());
+    }
+
+    /**
      * Loadout Snapshot
      *
      * Listens for `loadouts_updated` WebSocket messages to capture all loadout configurations
@@ -909,7 +930,7 @@
         }
     }
 
-    const loadoutSnapshot = new LoadoutSnapshot();
+    const loadoutSnapshot = sharedInstance('loadoutSnapshot', () => new LoadoutSnapshot());
 
     /**
      * Action context resolver
@@ -2575,18 +2596,18 @@
 
     const STORAGE_KEY = 'Cheezasha_customPriceOverrides';
 
-    /** @type {Object|null} In-memory cache of overrides */
-    let overridesCache = null;
+    /** @type {{overrides: Object|null}} In-memory cache of overrides */
+    const cache = sharedInstance('customPriceOverrides', () => ({ overrides: null }));
 
     /**
      * Load overrides from storage into cache
      * @returns {Promise<Object>} The overrides object
      */
     async function loadOverrides() {
-        if (overridesCache === null) {
-            overridesCache = (await storage.getJSON(STORAGE_KEY, 'settings', {})) || {};
+        if (cache.overrides === null) {
+            cache.overrides = (await storage.getJSON(STORAGE_KEY, 'settings', {})) || {};
         }
-        return overridesCache;
+        return cache.overrides;
     }
 
     /**
@@ -2594,12 +2615,12 @@
      * @returns {Object} The overrides object (may be empty if not yet loaded)
      */
     function getCustomPriceOverrides() {
-        if (overridesCache === null) {
+        if (cache.overrides === null) {
             // Trigger async load but return empty for now
             loadOverrides();
             return {};
         }
-        return overridesCache;
+        return cache.overrides;
     }
 
     /**
@@ -5460,7 +5481,7 @@ self.onmessage = function (e) {
         }
     }
 
-    const expectedValueCalculator = new ExpectedValueCalculator();
+    const expectedValueCalculator = sharedInstance('expectedValueCalculator', () => new ExpectedValueCalculator());
 
     /**
      * Bonus Revenue Calculator Utility
