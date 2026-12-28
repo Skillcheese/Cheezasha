@@ -2,11 +2,10 @@
 
 ## [3.24.4](https://github.com/Skillcheese/Cheezasha/compare/v3.24.3...v3.24.4) (2026-12-28)
 
-
 ### Bug Fixes
 
-* estimate queued combat time from a 100 hour sim of the task ([74aa5a1](https://github.com/Skillcheese/Cheezasha/commit/74aa5a14d10d6523d7ef9705ade6815e3a67328b))
-* loadouts, scrolls, custom prices and pins apply everywhere in the release version ([18efba1](https://github.com/Skillcheese/Cheezasha/commit/18efba16a7484de02a39a0da5451f93dc6568c31))
+- estimate queued combat time from a 100 hour sim of the task ([74aa5a1](https://github.com/Skillcheese/Cheezasha/commit/74aa5a14d10d6523d7ef9705ade6815e3a67328b))
+- loadouts, scrolls, custom prices and pins apply everywhere in the release version ([18efba1](https://github.com/Skillcheese/Cheezasha/commit/18efba16a7484de02a39a0da5451f93dc6568c31))
 
 ## [3.24.3](https://github.com/Skillcheese/Cheezasha/compare/v3.24.2...v3.24.3) (2026-12-27)
 
