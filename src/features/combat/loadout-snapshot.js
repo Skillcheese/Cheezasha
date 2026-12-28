@@ -18,6 +18,7 @@ import webSocketHook from '../../core/websocket.js';
 import dataManager from '../../core/data-manager.js';
 import config from '../../core/config.js';
 import storage from '../../core/storage.js';
+import { sharedInstance } from '../../utils/shared-instance.js';
 
 const STORAGE_KEY_PREFIX = 'loadout_snapshots';
 
@@ -361,6 +362,6 @@ class LoadoutSnapshot {
     }
 }
 
-const loadoutSnapshot = new LoadoutSnapshot();
+const loadoutSnapshot = sharedInstance('loadoutSnapshot', () => new LoadoutSnapshot());
 
 export default loadoutSnapshot;

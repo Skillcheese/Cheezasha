@@ -70,8 +70,8 @@ const utilsExternalGlobals = new Map([
 // Combat feature modules imported cross-library (by ui)
 // Must be external so they reference the shared Combat.* globals instead of bundling duplicates
 const combatFeatureExternals = new Map([
-    // loadout-snapshot is accessed lazily at runtime via window.Cheezasha.Combat.loadoutSnapshot
-    // No entries needed here; kept as a hook for future cross-bundle combat singletons
+    // No entries: Combat loads after Actions, so its globals don't exist yet when Actions loads.
+    // Modules that keep state share it through src/utils/shared-instance.js instead.
 ]);
 
 // Market modules imported cross-library (by combat, actions, ui)

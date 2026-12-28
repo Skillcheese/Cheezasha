@@ -5,21 +5,22 @@
  */
 
 import storage from '../../core/storage.js';
+import { sharedInstance } from '../../utils/shared-instance.js';
 
 const STORAGE_KEY = 'Cheezasha_customPriceOverrides';
 
-/** @type {Object|null} In-memory cache of overrides */
-let overridesCache = null;
+/** @type {{overrides: Object|null}} In-memory cache of overrides */
+const cache = sharedInstance('customPriceOverrides', () => ({ overrides: null }));
 
 /**
  * Load overrides from storage into cache
  * @returns {Promise<Object>} The overrides object
  */
 async function loadOverrides() {
-    if (overridesCache === null) {
-        overridesCache = (await storage.getJSON(STORAGE_KEY, 'settings', {})) || {};
+    if (cache.overrides === null) {
+        cache.overrides = (await storage.getJSON(STORAGE_KEY, 'settings', {})) || {};
     }
-    return overridesCache;
+    return cache.overrides;
 }
 
 /**
@@ -27,12 +28,12 @@ async function loadOverrides() {
  * @returns {Object} The overrides object (may be empty if not yet loaded)
  */
 export function getCustomPriceOverrides() {
-    if (overridesCache === null) {
+    if (cache.overrides === null) {
         // Trigger async load but return empty for now
         loadOverrides();
         return {};
     }
-    return overridesCache;
+    return cache.overrides;
 }
 
 /**
@@ -90,7 +91,7 @@ export async function setCustomPriceOverride(itemHrid, enhancementLevel, buy, se
         overrides[key] = entry;
     }
 
-    overridesCache = overrides;
+    cache.overrides = overrides;
     await storage.setJSON(STORAGE_KEY, overrides, 'settings', true);
 }
 
@@ -103,7 +104,7 @@ export async function removeCustomPriceOverride(itemHrid, enhancementLevel) {
     const overrides = await loadOverrides();
     const key = `${itemHrid}:${enhancementLevel}`;
     delete overrides[key];
-    overridesCache = overrides;
+    cache.overrides = overrides;
     await storage.setJSON(STORAGE_KEY, overrides, 'settings', true);
 }
 

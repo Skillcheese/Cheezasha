@@ -9,6 +9,7 @@
 import storage from '../../core/storage.js';
 import dataManager from '../../core/data-manager.js';
 import { dismissTooltips } from '../../utils/dom.js';
+import { sharedInstance } from '../../utils/shared-instance.js';
 
 class ActionPanelSort {
     constructor() {
@@ -187,6 +188,9 @@ class ActionPanelSort {
      * @returns {boolean} New pin state
      */
     async togglePin(actionHrid) {
+        // Without the saved pins loaded, saving below would overwrite them
+        await this.initialize();
+
         if (this.pinnedActions.has(actionHrid)) {
             this.pinnedActions.delete(actionHrid);
         } else {
@@ -417,6 +421,6 @@ class ActionPanelSort {
     }
 }
 
-const actionPanelSort = new ActionPanelSort();
+const actionPanelSort = sharedInstance('actionPanelSort', () => new ActionPanelSort());
 
 export default actionPanelSort;

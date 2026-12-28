@@ -15,6 +15,7 @@ import dataManager from '../../core/data-manager.js';
 import config from '../../core/config.js';
 import storage from '../../core/storage.js';
 import loadoutSnapshot from './loadout-snapshot.js';
+import { sharedInstance } from '../../utils/shared-instance.js';
 
 const STORAGE_KEY_PREFIX = 'scroll_simulation';
 export const DEFAULT_KEY = '__default__';
@@ -86,5 +87,5 @@ class ScrollSimulator {
     }
 }
 
-const scrollSimulator = new ScrollSimulator();
+const scrollSimulator = sharedInstance('scrollSimulator', () => new ScrollSimulator());
 export default scrollSimulator;

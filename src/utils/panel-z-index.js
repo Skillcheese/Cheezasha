@@ -6,8 +6,9 @@
  */
 
 import config from '../core/config.js';
+import { sharedInstance } from './shared-instance.js';
 
-const panels = new Set();
+const panels = sharedInstance('floatingPanels', () => new Set());
 
 /**
  * Register a floating panel element for z-index management

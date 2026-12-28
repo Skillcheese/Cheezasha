@@ -11,6 +11,7 @@ import { getItemPrice } from '../../utils/market-data.js';
 import { calculatePriceAfterTax } from '../../utils/profit-helpers.js';
 import { calculateEVBatch } from '../../utils/ev-worker-manager.js';
 import { MARKET_TAX } from '../../utils/profit-constants.js';
+import { sharedInstance } from '../../utils/shared-instance.js';
 
 /**
  * ExpectedValueCalculator class handles EV calculations for openable containers
@@ -432,6 +433,6 @@ class ExpectedValueCalculator {
     }
 }
 
-const expectedValueCalculator = new ExpectedValueCalculator();
+const expectedValueCalculator = sharedInstance('expectedValueCalculator', () => new ExpectedValueCalculator());
 
 export default expectedValueCalculator;
