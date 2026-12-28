@@ -70,7 +70,7 @@ class ActionTimeDisplay {
         this.activeProfitCalculationId = null; // Track active profit calculation to prevent race conditions
         this.activeBarProfitId = null;
         this.activeCombatEtaId = null;
-        this.combatEtaPendingKey = null; // zone|tier key of the in-flight combat ETA calc, if any
+        this.combatEtaPendingKey = null; // task id of the in-flight combat ETA calc, if any
         this.waitForPanelTimeout = null;
         this.retryUpdateTimeout = null;
         this.actionsUpdatedDebounceTimer = null;
@@ -488,11 +488,7 @@ class ActionTimeDisplay {
                 totalTime = Infinity;
             } else {
                 count = actionObj.maxCount - actionObj.currentCount;
-                const killsPerHour = combatEtaEstimator.peek(
-                    actionObj.actionHrid,
-                    actionObj.difficultyTier || 0,
-                    actionObj.characterLoadoutID
-                );
+                const killsPerHour = combatEtaEstimator.peek(actionObj);
                 if (killsPerHour && isFinite(killsPerHour) && killsPerHour > 0) {
                     totalTime = (count / killsPerHour) * 3600;
                     actionTimeSeconds = totalTime;
@@ -2180,11 +2176,7 @@ class ActionTimeDisplay {
                             hasInfinite = true;
                         } else {
                             count = currentAction.maxCount - currentAction.currentCount;
-                            const killsPerHour = combatEtaEstimator.peek(
-                                currentAction.actionHrid,
-                                currentAction.difficultyTier || 0,
-                                currentAction.characterLoadoutID
-                            );
+                            const killsPerHour = combatEtaEstimator.peek(currentAction);
                             if (killsPerHour && isFinite(killsPerHour) && killsPerHour > 0) {
                                 const totalTime = (count / killsPerHour) * 3600;
                                 accumulatedTime += totalTime;
@@ -2341,11 +2333,7 @@ class ActionTimeDisplay {
                         totalTime = Infinity;
                     } else {
                         count = actionObj.maxCount - actionObj.currentCount;
-                        const killsPerHour = combatEtaEstimator.peek(
-                            actionObj.actionHrid,
-                            actionObj.difficultyTier || 0,
-                            actionObj.characterLoadoutID
-                        );
+                        const killsPerHour = combatEtaEstimator.peek(actionObj);
                         if (killsPerHour && isFinite(killsPerHour) && killsPerHour > 0) {
                             totalTime = (count / killsPerHour) * 3600;
                             accumulatedTime += totalTime;
@@ -2835,9 +2823,8 @@ class ActionTimeDisplay {
 
     /**
      * Estimate and display time remaining for a finite ("Kill N") combat task.
-     * Uses combatEtaEstimator's cached kills/hr (re-simulated at most every 30 min), so most
-     * calls resolve from cache instantly; only the first call for a new zone actually waits
-     * on a simulation.
+     * Uses combatEtaEstimator's kills/hr, which is simulated once per task and then cached, so
+     * only the first call for a new task actually waits on a simulation.
      * @param {Object} action - Current combat action object from dataManager
      */
     async updateCombatEtaDisplay(action) {
@@ -2859,21 +2846,17 @@ class ActionTimeDisplay {
             return;
         }
 
-        // Don't invalidate an in-flight calculation for the same zone/tier — the periodic
+        // Don't invalidate an in-flight calculation for the same task — the periodic
         // safety-net timer calls this every few seconds, and a fresh-zone simulation can take
         // longer than that interval. Reusing the same calcId lets the original await win instead
         // of being cancelled by every subsequent tick before it ever resolves.
-        const key = `${action.actionHrid}|${action.difficultyTier || 0}|${action.characterLoadoutID || 0}`;
+        const key = String(action.id);
         const calcId = this.combatEtaPendingKey === key ? this.activeCombatEtaId : Date.now() + Math.random();
         this.activeCombatEtaId = calcId;
         this.combatEtaPendingKey = key;
 
         try {
-            const encountersPerHour = await combatEtaEstimator.getKillsPerHour(
-                action.actionHrid,
-                action.difficultyTier || 0,
-                action.characterLoadoutID
-            );
+            const encountersPerHour = await combatEtaEstimator.getKillsPerHour(action);
 
             if (this.activeCombatEtaId !== calcId || !this.displayElement) return;
 

@@ -1,90 +1,60 @@
 /**
  * Combat ETA Estimator
  *
- * Estimates kills/hr for the player's currently active combat zone by running a short,
- * single-worker combat simulation, so finite ("Kill N") combat tasks can show a time
- * remaining estimate the same way non-combat actions do.
+ * Estimates encounters (kills)/hr for a queued combat task by simulating it with the gear the task
+ * uses, so finite ("Kill N") combat tasks can show a time remaining estimate the same way
+ * non-combat actions do.
  *
- * The result is cached per zone+difficultyTier and re-simulated at most every
- * REFRESH_INTERVAL_MS, so a lucky/unlucky sim doesn't lock in a stale rate forever but
- * we also don't re-simulate on every kill.
+ * Each task is simulated once, the first time its rate is needed, and the result is kept.
  */
 
 import config from '../../core/config.js';
 import {
     buildGameDataPayload,
-    buildAllPlayerDTOs,
+    buildPlayerDTO,
     getCommunityBuffs,
     applyLoadoutSnapshotToDTO,
 } from './combat-sim-adapter.js';
 import { runSimulation } from './combat-sim-runner.js';
 import loadoutSnapshot from '../combat/loadout-snapshot.js';
 
-const REFRESH_INTERVAL_MS = 30 * 60 * 1000;
-const SIM_HOURS = 1;
+const SIM_HOURS = 100;
 const ONE_HOUR_NS = 3600 * 1e9;
 
 class CombatEtaEstimator {
     constructor() {
-        // Keyed by zone|tier|loadout — the queue menu can show several distinct combat actions
-        // at once, so a single shared cache slot would thrash: computing zone B's estimate would
-        // evict zone A's just-resolved value, flipping its row back to "Calculating…" forever.
-        this.cache = new Map(); // key -> { encountersPerHour, timestamp }
-        this.pending = new Map(); // key -> in-flight recompute promise
+        this.cache = new Map(); // key -> encounters/hr
+        this.pending = new Map(); // key -> in-flight simulation promise
         this.listeners = new Set();
     }
 
     /**
-     * Get estimated encounters (kills)/hr for a combat zone, using a cached value when fresh.
-     * Returns a stale cached value immediately (while refreshing in the background) rather than
-     * blocking the caller, so the UI never has to wait on a resim once an initial value exists.
-     * @param {string} zoneHrid
-     * @param {number} difficultyTier
-     * @param {number} [loadoutId] - characterLoadoutID the action was queued with (0/undefined = none)
-     * @returns {Promise<number|null>} Encounters/hr, or null if unavailable (e.g. still computing)
+     * Get estimated encounters (kills)/hr for a combat task, simulating it on the first call.
+     * @param {Object} action - Combat action object from dataManager
+     * @returns {Promise<number|null>} Encounters/hr, or null if unavailable
      */
-    async getKillsPerHour(zoneHrid, difficultyTier, loadoutId) {
-        const loadoutName = this._resolveLoadoutName(loadoutId);
-        const key = this._buildKey(zoneHrid, difficultyTier, loadoutName);
-        const entry = this.cache.get(key);
-        const isFresh = entry && Date.now() - entry.timestamp < REFRESH_INTERVAL_MS;
-
-        if (isFresh) {
-            return entry.encountersPerHour;
-        }
-
-        const pending = this._startRefresh(key, zoneHrid, difficultyTier, loadoutName);
-
-        if (entry) {
-            // Stale value available — return it now, let the resim update the cache in the background.
-            pending.catch(() => {});
-            return entry.encountersPerHour;
-        }
-
-        return pending;
+    async getKillsPerHour(action) {
+        const loadoutName = this._resolveLoadoutName(action.characterLoadoutID);
+        const key = this._buildKey(action, loadoutName);
+        return this.cache.get(key) ?? this._startSim(key, action, loadoutName);
     }
 
     /**
      * Synchronous cache lookup for callers (e.g. queue-menu rendering) that can't await a sim.
-     * Kicks off a background refresh when the cache is missing/stale and notifies subscribers
-     * once it resolves, but never blocks — returns the current cached value (possibly stale) or
-     * null if nothing has been computed yet.
-     * @param {string} zoneHrid
-     * @param {number} difficultyTier
-     * @param {number} [loadoutId] - characterLoadoutID the action was queued with (0/undefined = none)
-     * @returns {number|null}
+     * Starts the simulation if the task has none yet; subscribers are notified once it resolves.
+     * @param {Object} action - Combat action object from dataManager
+     * @returns {number|null} Encounters/hr, or null if not simulated yet
      */
-    peek(zoneHrid, difficultyTier, loadoutId) {
-        const loadoutName = this._resolveLoadoutName(loadoutId);
-        const key = this._buildKey(zoneHrid, difficultyTier, loadoutName);
-        const entry = this.cache.get(key);
-        const isFresh = entry && Date.now() - entry.timestamp < REFRESH_INTERVAL_MS;
+    peek(action) {
+        const loadoutName = this._resolveLoadoutName(action.characterLoadoutID);
+        const key = this._buildKey(action, loadoutName);
+        const encountersPerHour = this.cache.get(key) ?? null;
 
-        if (!isFresh) {
-            this._startRefresh(key, zoneHrid, difficultyTier, loadoutName).catch(() => {});
+        if (encountersPerHour === null) {
+            this._startSim(key, action, loadoutName);
         }
 
-        return entry ? entry.encountersPerHour : null;
+        return encountersPerHour;
     }
 
     /**
@@ -100,28 +70,27 @@ class CombatEtaEstimator {
     }
 
     /**
-     * Build a cache key that also accounts for the loadout the sim runs with, so actions queued
-     * with different loadouts (or a changed default-loadout setting) don't share a cached rate.
-     * @param {string} zoneHrid
-     * @param {number} difficultyTier
+     * Build the cache key for a task. The loadout name is part of it because loadouts can finish
+     * loading after the first lookup, and a rate for the wrong gear must not stick to the task.
+     * @param {Object} action
      * @param {string} loadoutName
      * @returns {string}
      */
-    _buildKey(zoneHrid, difficultyTier, loadoutName) {
-        return `${zoneHrid}|${difficultyTier}|${loadoutName}`;
+    _buildKey(action, loadoutName) {
+        return `${action.id}|${action.actionHrid}|${action.difficultyTier || 0}|${loadoutName}`;
     }
 
     /**
-     * Start (or join) an in-flight recompute for the given key.
+     * Start (or join) the in-flight simulation for the given key.
      * @returns {Promise<number|null>}
      */
-    _startRefresh(key, zoneHrid, difficultyTier, loadoutName) {
+    _startSim(key, action, loadoutName) {
         const existing = this.pending.get(key);
         if (existing) {
             return existing;
         }
 
-        const promise = this._runSim(key, zoneHrid, difficultyTier, loadoutName).finally(() => {
+        const promise = this._runSim(key, action, loadoutName).finally(() => {
             this.pending.delete(key);
         });
         this.pending.set(key, promise);
@@ -150,41 +119,35 @@ class CombatEtaEstimator {
     }
 
     /**
-     * Run the short simulation and update the cache.
+     * Simulate the task and cache its encounters/hr.
      * @param {string} key
-     * @param {string} zoneHrid
-     * @param {number} difficultyTier
+     * @param {Object} action
      * @param {string} loadoutName - Loadout snapshot to apply, or '' for currently-equipped gear
      * @returns {Promise<number|null>}
      */
-    async _runSim(key, zoneHrid, difficultyTier, loadoutName) {
+    async _runSim(key, action, loadoutName) {
         try {
             const gameData = buildGameDataPayload();
-            if (!gameData) return null;
-
-            const { players } = await buildAllPlayerDTOs();
-            if (!players || players.length === 0) return null;
+            const player = buildPlayerDTO();
+            if (!gameData || !player) return null;
 
             if (loadoutName) {
-                applyLoadoutSnapshotToDTO(players[0], loadoutName, gameData);
+                applyLoadoutSnapshotToDTO(player, loadoutName, gameData);
             }
-
-            const communityBuffs = getCommunityBuffs();
 
             const result = await runSimulation({
                 gameData,
-                playerDTOs: [players[0]],
-                zoneHrid,
-                difficultyTier,
+                playerDTOs: [player],
+                zoneHrid: action.actionHrid,
+                difficultyTier: action.difficultyTier || 0,
                 hours: SIM_HOURS,
-                communityBuffs,
-                singleWorker: true,
+                communityBuffs: getCommunityBuffs(),
             });
 
             const simHours = (result?.simulatedTime || 0) / ONE_HOUR_NS || SIM_HOURS;
             const encountersPerHour = (result?.encounters || 0) / simHours;
 
-            this.cache.set(key, { encountersPerHour, timestamp: Date.now() });
+            this.cache.set(key, encountersPerHour);
             this._notify();
             return encountersPerHour;
         } catch (error) {
