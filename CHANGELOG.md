@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.24.5](https://github.com/Skillcheese/Cheezasha/compare/v3.24.4...v3.24.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* stop ability optimizers recommending monster-only and unpriced abilities ([08c3798](https://github.com/Skillcheese/Cheezasha/commit/08c3798bf33a244a184494ee93d4edd49f745772))
+
 ## [3.24.4](https://github.com/Skillcheese/Cheezasha/compare/v3.24.3...v3.24.4) (2026-12-28)
 
 ### Bug Fixes
