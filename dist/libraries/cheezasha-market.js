@@ -1,7 +1,7 @@
 /**
  * Cheezasha Market Library
  * Market, inventory, and economy features
- * Version: 3.24.4
+ * Version: 3.24.5
  * License: CC-BY-NC-SA-4.0
  */
 
