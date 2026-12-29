@@ -31,6 +31,17 @@ export function isStarterAbility(abilityHrid) {
 }
 
 /**
+ * Check whether an ability's book has a market price. The cost functions below return 0 when it
+ * doesn't, so callers comparing costs must check this to avoid treating the ability as free.
+ * @param {string} abilityHrid - Ability HRID
+ * @returns {boolean} True if the book has an ask or bid price
+ */
+export function hasAbilityBookPrice(abilityHrid) {
+    const prices = marketAPI.getPrice(abilityHrid.replace('/abilities/', '/items/'), 0);
+    return prices?.ask > 0 || prices?.bid > 0;
+}
+
+/**
  * Calculate the cost to reach a specific ability level from level 0
  * @param {string} abilityHrid - Ability HRID (e.g., '/abilities/fireball')
  * @param {number} targetLevel - Target level to reach

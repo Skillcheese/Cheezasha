@@ -14,7 +14,7 @@ import { getItemPrices } from '../../utils/market-data.js';
 import { calculateEnhancement } from '../../utils/enhancement-calculator.js';
 import { getEnhancingParams, getAutoDetectedParams } from '../../utils/enhancement-config.js';
 import { getCheapestProtectionPrice, getProductionCost } from '../enhancement/tooltip-enhancement.js';
-import { calculateAbilityLevelUpCost } from '../../utils/ability-cost-calculator.js';
+import { calculateAbilityLevelUpCost, hasAbilityBookPrice } from '../../utils/ability-cost-calculator.js';
 import { buildOverridesForSkill } from './skilling-sim-helpers.js';
 
 /** Enhancement breakpoints by slot type */
@@ -27,8 +27,7 @@ const JEWELRY_SLOTS = new Set(['/equipment_types/earrings', '/equipment_types/ri
 
 // Abilities with no effect worth simulating in the Labyrinth/Combat Sim: Promote is a
 // monster-only mechanic (chess-piece "Enchanted" monsters promoting to Rook/Knight/Bishop, see
-// combat-simulator.js's processAbilityPromoteEffect) that isn't actually player-equippable, but
-// still shows up in abilityDetailMap with no ability-book requirement to filter it out.
+// combat-simulator.js's processAbilityPromoteEffect) that isn't actually player-equippable.
 // Revive/Taunt/Provoke target party members or aggro mechanics that don't exist in a solo sim,
 // and Quick Aid/Rejuvenate heal a party member other than the caster — never worth an
 // ability-swap/optimize slot.
@@ -305,6 +304,8 @@ function getSkillLevelMapFromDTO(playerDTO, levelBoost = 0) {
 /**
  * Check whether the player's skills meet an ability book's level requirements
  * (e.g. a book requiring 50 Melee can't be learned/equipped below that level).
+ * Abilities with no book at all are monster-only (e.g. Meteor Shower, Dragonbreath), so they
+ * never pass.
  * @param {string} abilityHrid
  * @param {Map<string, number>} skillLevelMap - From getCharacterSkillLevelMap()
  * @param {Object} gameData
@@ -312,7 +313,10 @@ function getSkillLevelMapFromDTO(playerDTO, levelBoost = 0) {
  */
 function meetsAbilityBookRequirements(abilityHrid, skillLevelMap, gameData) {
     const bookHrid = abilityHrid.replace('/abilities/', '/items/');
-    const reqs = gameData.itemDetailMap[bookHrid]?.abilityBookDetail?.levelRequirements;
+    const bookDetail = gameData.itemDetailMap[bookHrid]?.abilityBookDetail;
+    if (!bookDetail) return false;
+
+    const reqs = bookDetail.levelRequirements;
     if (!reqs || reqs.length === 0) return true;
 
     for (const req of reqs) {
@@ -356,6 +360,17 @@ function getLearnedAbilityLevels() {
 }
 
 /**
+ * Check whether an ability can be suggested at a known cost: either it's already learned, or its
+ * book has a market price. An unlearned ability with no price would otherwise look free.
+ * @param {string} abilityHrid
+ * @param {Map<string, number>} learnedAbilityLevels - From getLearnedAbilityLevels()
+ * @returns {boolean}
+ */
+function isAbilityLearnedOrPriced(abilityHrid, learnedAbilityLevels) {
+    return (learnedAbilityLevels.get(abilityHrid) || 0) > 0 || hasAbilityBookPrice(abilityHrid);
+}
+
+/**
  * Average coin cost of the XP currently invested across the player's equipped abilities.
  * Used as a "fair" spending budget for sizing swap candidates that aren't equipped.
  * @param {Object} playerDTO
@@ -381,7 +396,8 @@ function getAverageEquippedAbilityCost(playerDTO) {
  * @returns {number} Level (at least 1)
  */
 function getBudgetMatchedAbilityLevel(abilityHrid, budget) {
-    if (budget <= 0) return 1;
+    // No price means the cost is unknown, not free
+    if (budget <= 0 || !hasAbilityBookPrice(abilityHrid)) return 1;
     let bestLevel = 1;
     for (let level = 1; level <= 200; level++) {
         const cost = calculateAbilityLevelUpCost(abilityHrid, 0, 0, level);
@@ -406,7 +422,8 @@ function getBudgetMatchedAbilityLevel(abilityHrid, budget) {
  * @returns {number} Level (at least currentLevel)
  */
 function getBudgetMatchedLevelFromCurrent(abilityHrid, currentLevel, currentXp, budget) {
-    if (budget <= 0) return currentLevel;
+    // No price means the cost is unknown, not free
+    if (budget <= 0 || !hasAbilityBookPrice(abilityHrid)) return currentLevel;
     let bestLevel = currentLevel;
     for (let level = currentLevel + 1; level <= 200; level++) {
         const cost = calculateAbilityLevelUpCost(abilityHrid, currentLevel, currentXp, level);
@@ -1495,6 +1512,7 @@ export function generateCandidates(
                     if (!isAbilityCompatible(abStyle, playerStyle)) continue;
                     if (!matchesAbilitySpecialization(abStyle, abDetail, specialization)) continue;
                     if (!meetsAbilityBookRequirements(abHrid, skillLevelMap, gameData)) continue;
+                    if (!isAbilityLearnedOrPriced(abHrid, learnedAbilityLevels)) continue;
 
                     const swapName = abDetail.name || abHrid.split('/').pop();
                     const { level: targetLevel, learnedLevel } = getSwapTargetLevel(abHrid);
@@ -1721,6 +1739,7 @@ async function generateAbilityOptimizeCandidates(params, onProgress, abortSignal
             if (abHrid === TRACE_HRID) console.log('[UpgradeAdvisor][trace]', abHrid, 'excluded: book requirement');
             continue;
         }
+        if (!isAbilityLearnedOrPriced(abHrid, learnedAbilityLevels)) continue;
 
         if (abDetail.isSpecialAbility) {
             specialPool.push(buildPoolEntry(abHrid, abDetail));
@@ -2053,6 +2072,7 @@ async function generateLabyrinthAbilityOptimizeCandidates(params, onProgress) {
     for (const [abHrid, abDetail] of Object.entries(gameData.abilityDetailMap)) {
         if (SIM_USELESS_ABILITY_HRIDS.has(abHrid)) continue;
         if (!meetsAbilityBookRequirements(abHrid, skillLevelMap, gameData)) continue;
+        if (!isAbilityLearnedOrPriced(abHrid, learnedAbilityLevels)) continue;
 
         if (abDetail.isSpecialAbility) {
             specialPool.push(buildPoolEntry(abHrid, abDetail));
